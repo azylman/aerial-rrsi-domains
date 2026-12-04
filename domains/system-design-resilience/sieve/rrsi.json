@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "skill": "system-design-resilience",
+  "spec": "requirements.md",
+  "verifier": "sieve-chaos",
+  "critic_denylist": [
+    "sieve",
+    "sieve-chaos",
+    "spec-09-work-queue",
+    "spec09",
+    "/v1/batches"
+  ],
+  "split": "ood"
+}

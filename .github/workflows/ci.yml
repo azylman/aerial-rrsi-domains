@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install PostgreSQL for pgtest
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql
+
+      - name: Validate domain manifests
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, re
+
+          root = pathlib.Path("domains")
+          manifests = sorted(root.glob("*/*/rrsi.json"))
+          assert len(manifests) == 9, f"expected 9 manifests, found {len(manifests)}"
+          verifier_re = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+          for mpath in manifests:
+              data = json.loads(mpath.read_text())
+              assert data.get("schema_version") == 1, f"{mpath}: bad schema_version"
+              assert data.get("skill") == mpath.parent.parent.name, f"{mpath}: skill mismatch"
+              spec = mpath.parent / data["spec"]
+              assert spec.is_file(), f"{mpath}: missing spec {spec}"
+              if data.get("prompt_file"):
+                  pf = mpath.parent / data["prompt_file"]
+                  assert pf.is_file(), f"{mpath}: missing prompt_file {pf}"
+              if data.get("seed_dir"):
+                  sd = mpath.parent / data["seed_dir"]
+                  assert sd.is_dir(), f"{mpath}: missing seed_dir {sd}"
+              if data.get("verifier"):
+                  assert verifier_re.match(data["verifier"]), f"{mpath}: invalid verifier"
+              assert data.get("critic_denylist"), f"{mpath}: empty critic_denylist"
+              assert data.get("split") in ("id", "ood"), f"{mpath}: invalid split"
+          print(f"Validated {len(manifests)} domain manifests successfully.")
+          PY
+
+      - name: Run Go tests
+        run: |
+          PKGS=$(go list ./pkg/... ./domains/... | grep -v '/seed/' | grep -v '/seed$')
+          go test -race $PKGS
+
+  publish-image:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute short SHA
+        id: vars
+        run: echo "short_sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ghcr.io/azylman/aerial-rrsi-domains-trial:latest
+            ghcr.io/azylman/aerial-rrsi-domains-trial:sha-${{ steps.vars.outputs.short_sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

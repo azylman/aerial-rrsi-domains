@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "skill": "system-design-resilience",
+  "spec": "requirements.md",
+  "prompt_file": "prompt.md",
+  "seed_dir": "seed",
+  "verifier": "beacon-chaos",
+  "critic_denylist": [
+    "beacon",
+    "beacon-chaos",
+    "spec-08-coalesced-projections",
+    "spec08",
+    "CARD_EVENTS",
+    "/v1/cards"
+  ],
+  "split": "ood"
+}

@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "skill": "system-design-resilience",
+  "spec": "requirements.md",
+  "prompt_file": "prompt.md",
+  "seed_dir": "seed",
+  "verifier": "ledgerline-chaos",
+  "critic_denylist": [
+    "ledgerline",
+    "ledgerline-chaos",
+    "spec-06-feature-extension",
+    "spec06",
+    "LEDGER_EVENTS",
+    "/v1/payout-batches"
+  ],
+  "split": "ood"
+}

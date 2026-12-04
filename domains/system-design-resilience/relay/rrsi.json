@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "skill": "system-design-resilience",
+  "spec": "requirements.md",
+  "verifier": "relay-chaos",
+  "critic_denylist": [
+    "relay",
+    "relay-chaos",
+    "spec-03-queue-coordinator",
+    "spec03",
+    "QUEUE_EVENTS",
+    "/v1/queues"
+  ],
+  "split": "id"
+}
