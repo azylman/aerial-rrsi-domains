@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "skill": "system-design-resilience",
+  "spec": "requirements.md",
+  "verifier": "forge-chaos",
+  "critic_denylist": [
+    "forge",
+    "forge-chaos",
+    "spec-02-dag-orchestrator",
+    "spec02",
+    "BUILD_EVENTS",
+    "/v1/builds"
+  ],
+  "split": "id"
+}

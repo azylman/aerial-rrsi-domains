@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "skill": "system-design-resilience",
+  "spec": "requirements.md",
+  "verifier": "crucible-chaos",
+  "critic_denylist": [
+    "crucible",
+    "crucible-chaos",
+    "spec-04-release-train",
+    "spec04",
+    "RELEASE_EVENTS",
+    "/v1/releases"
+  ],
+  "split": "id"
+}

@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "skill": "system-design-resilience",
+  "spec": "requirements.md",
+  "verifier": "pulse-chaos",
+  "critic_denylist": [
+    "pulse",
+    "pulse-chaos",
+    "spec-01-scheduler",
+    "spec01",
+    "PULSE_EVENTS",
+    "/v1/schedules",
+    "/v1/watches"
+  ],
+  "split": "id"
+}
