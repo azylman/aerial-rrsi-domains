@@ -39,11 +39,16 @@ Every domain directory contains an `rrsi.json` manifest conforming to `DomainMan
 - `spec` (required, string): Relative path to the domain specification file.
 - `prompt_file` (optional, string): Relative path to a custom trial prompt file.
 - `seed_dir` (optional, string): Relative path to a seed workspace directory copied into `/workspace` before the trial.
-- `verifier` (optional, string): Compiled verifier binary name installed in `/app/verifiers/` (matches `^[a-z0-9][a-z0-9-]{0,63}$`).
+- `verifier` (optional, string): Compiled verifier binary name (matches `^[a-z0-9][a-z0-9-]{0,63}$`), packaged as `/domain/verify` in the per-domain OCI image.
 - `critic_denylist` (optional, string[]): Domain-specific tokens blocked by the RRSI critic to prevent spec leakage into evolved skills.
 - `split` (optional, string): Evaluation split (`id` or `ood`).
 - `retired` (optional, bool): When `true`, `rrsi-trial` refuses to execute the domain unless `--allow-retired` is passed.
 
-## Child OCI Image
+## Per-Domain OCI Images
 
-The root `Dockerfile` builds all 9 verifier binaries statically (`CGO_ENABLED=0`) and layers them onto `ghcr.io/azylman/aerial-rrsi-trial:latest` under `/app/verifiers/` (mode `0755`, owned by `1000:1000`), where bubblewrap masks `/app` from sandboxed agents during trial execution.
+Each domain is published as its own OCI image named `ghcr.io/azylman/rrsi-domain-<skill>-<name>:latest` (derived from `domain: "<skill>/<name>"` with `/` replaced by `-`) plus an immutable `:sha-<short_sha>` tag.
+
+The parameterized multi-stage root `Dockerfile` (`ARG DOMAIN_DIR`, `ARG VERIFIER_PKG`) builds each domain image with a uniform internal layout running as non-root `1000:1000` with `WORKDIR /workspace` and pre-warmed Go modules (`/go/pkg/mod`):
+
+- `/domain/spec/` — Contains only `rrsi.json`, `requirements.md`, and (when present) `prompt.md` and `seed/`. Verifier source (`cmd/`, `chaos/`, `grader/`) and `grading-rubric.md` are strictly excluded.
+- `/domain/verify` — Statically compiled (`CGO_ENABLED=0`) domain verifier binary (`0755`, owned by `1000:1000`), invoked by the `verify` stage with `-workspace <dir> -advertise-host 127.0.0.1 -out <grade.json>`.

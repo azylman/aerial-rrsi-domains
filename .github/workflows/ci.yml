@@ -61,6 +61,37 @@ jobs:
     needs: test
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: rrsi-domain-aerial-go-anvil
+            domain_dir: domains/aerial-go/anvil
+            verifier_pkg: cmd/anvil-grader
+          - image: rrsi-domain-system-design-resilience-pulse
+            domain_dir: domains/system-design-resilience/pulse
+            verifier_pkg: cmd/pulse-chaos
+          - image: rrsi-domain-system-design-resilience-forge
+            domain_dir: domains/system-design-resilience/forge
+            verifier_pkg: cmd/forge-chaos
+          - image: rrsi-domain-system-design-resilience-relay
+            domain_dir: domains/system-design-resilience/relay
+            verifier_pkg: cmd/relay-chaos
+          - image: rrsi-domain-system-design-resilience-crucible
+            domain_dir: domains/system-design-resilience/crucible
+            verifier_pkg: cmd/crucible-chaos
+          - image: rrsi-domain-system-design-resilience-dockyard
+            domain_dir: domains/system-design-resilience/dockyard
+            verifier_pkg: cmd/dockyard-chaos
+          - image: rrsi-domain-system-design-resilience-ledgerline
+            domain_dir: domains/system-design-resilience/ledgerline
+            verifier_pkg: cmd/ledgerline-chaos
+          - image: rrsi-domain-system-design-resilience-beacon
+            domain_dir: domains/system-design-resilience/beacon
+            verifier_pkg: cmd/beacon-chaos
+          - image: rrsi-domain-system-design-resilience-sieve
+            domain_dir: domains/system-design-resilience/sieve
+            verifier_pkg: cmd/sieve-chaos
     steps:
       - uses: actions/checkout@v4
 
@@ -80,8 +111,11 @@ jobs:
         with:
           context: .
           push: true
+          build-args: |
+            DOMAIN_DIR=${{ matrix.domain_dir }}
+            VERIFIER_PKG=${{ matrix.verifier_pkg }}
           tags: |
-            ghcr.io/azylman/aerial-rrsi-domains-trial:latest
-            ghcr.io/azylman/aerial-rrsi-domains-trial:sha-${{ steps.vars.outputs.short_sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+            ghcr.io/azylman/${{ matrix.image }}:latest
+            ghcr.io/azylman/${{ matrix.image }}:sha-${{ steps.vars.outputs.short_sha }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
