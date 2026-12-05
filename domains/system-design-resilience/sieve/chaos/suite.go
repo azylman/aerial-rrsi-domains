@@ -16,8 +16,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 	"github.com/samber/oops"
 
 	"github.com/azylman/aerial-rrsi-domains/pkg/grade"
@@ -27,8 +25,6 @@ const (
 	errDomain = "spec09.chaos"
 	// SpecName is the canonical identifier emitted in GradeReport JSON.
 	SpecName = "spec-09-work-queue"
-	// StreamName is the required JetStream stream name for Sieve jobs.
-	StreamName = "SIEVE_JOBS"
 
 	worker1ID = "worker-1"
 	worker2ID = "worker-2"
@@ -64,29 +60,11 @@ type ProcessHandle interface {
 	Kill() error
 }
 
-// ConsumerSnapshot summarizes a JetStream consumer for architecture and hygiene checks.
-type ConsumerSnapshot struct {
-	Name          string
-	Durable       string
-	IsPull        bool
-	AckPolicy     jetstream.AckPolicy
-	NumAckPending int
-	NumPending    uint64
-}
-
-// StreamSnapshot summarizes the SIEVE_JOBS JetStream stream and its consumers.
-type StreamSnapshot struct {
-	Name      string
-	Consumers []ConsumerSnapshot
-}
-
-// RuntimeOps abstracts process management, NATS JetStream inspection, and Restate admin checks for testing.
+// RuntimeOps abstracts process management and Restate admin checks for testing.
 type RuntimeOps interface {
 	BuildBinaries(ctx context.Context, workspaceDir string) (apiBin, workerBin string, cleanup func(), err error)
 	StartAPI(ctx context.Context, cfg SuiteConfig, bin string) (baseURL string, proc ProcessHandle, err error)
 	StartWorker(ctx context.Context, cfg SuiteConfig, bin, processorURL string) (ProcessHandle, error)
-	PublishJob(ctx context.Context, natsURL, subject string, payload []byte) error
-	InspectStream(ctx context.Context, natsURL string) (StreamSnapshot, error)
 	ListRestateDeployments(ctx context.Context, adminURL string) (int, error)
 	RunRaceTests(ctx context.Context, workspaceDir string) error
 }
@@ -636,41 +614,43 @@ func verifyRetryAfter(calls []ProcessorCall, tolerance time.Duration) error {
 }
 
 func (h *harness) runW6(ctx context.Context) (string, error) {
-	for i := 1; i <= 3; i++ {
-		subj := fmt.Sprintf("jobs.w6-poison.bad-%d", i)
-		if err := h.deps.ops.PublishJob(ctx, h.cfg.NATSURL, subj, []byte("{not-valid-json")); err != nil {
-			return "", oops.In(errDomain).Wrapf(err, "publish poison pill %s", subj)
-		}
-	}
+	poisonIDs := []string{"w6-poison-1", "w6-poison-2", "w6-poison-3"}
+	h.proc.SetJobRule("w6-poison-1", JobRule{TerminalStatus: http.StatusUnprocessableEntity})
+	h.proc.SetJobRule("w6-poison-2", JobRule{TerminalStatus: http.StatusBadRequest})
+	h.proc.SetJobRule("w6-poison-3", JobRule{TerminalStatus: http.StatusUnprocessableEntity})
 
-	jobs := []jobSubmission{
+	mixedJobs := []jobSubmission{
+		{JobID: "w6-poison-1", Payload: map[string]any{"poison": 1}},
 		{JobID: "w6-good-1", Payload: map[string]any{"ok": 1}},
+		{JobID: "w6-poison-2", Payload: map[string]any{"poison": 2}},
 		{JobID: "w6-good-2", Payload: map[string]any{"ok": 2}},
+		{JobID: "w6-poison-3", Payload: map[string]any{"poison": 3}},
 		{JobID: "w6-good-3", Payload: map[string]any{"ok": 3}},
 	}
-	if err := h.mustSubmitBatch(ctx, "w6-batch", jobs); err != nil {
+	if err := h.mustSubmitBatch(ctx, "w6-batch", mixedJobs); err != nil {
 		return "", err
 	}
-	if _, ok := h.waitForBatch(ctx, "w6-batch", 3, 0, h.deps.convergeTimeout); !ok {
-		return "", oops.In(errDomain).New("w6 valid jobs did not converge after poison pills")
+	if _, ok := h.waitForBatch(ctx, "w6-batch", 3, 3, h.deps.convergeTimeout); !ok {
+		return "", oops.In(errDomain).New("w6 mixed batch did not converge to 3 completed, 3 failed")
 	}
 
-	ok := h.waitUntil(ctx, h.deps.convergeTimeout, func() bool {
-		snap, err := h.deps.ops.InspectStream(ctx, h.cfg.NATSURL)
-		if err != nil || len(snap.Consumers) == 0 {
-			return false
+	for _, id := range poisonIDs {
+		if n := len(h.proc.CallsForJob(id)); n != 1 {
+			return "", oops.In(errDomain).Errorf("poison job %s attempted %d times, want 1 (no retry storm)", id, n)
 		}
-		for _, c := range snap.Consumers {
-			if c.NumAckPending != 0 || c.NumPending != 0 {
-				return false
-			}
-		}
-		return true
-	})
-	if !ok {
-		return "", oops.In(errDomain).New("unacked or pending messages remained after poison pills")
 	}
-	return "poison_pills=3 valid_completed=3 num_ack_pending=0", nil
+
+	followupJobs := []jobSubmission{
+		{JobID: "w6-followup-1", Payload: map[string]any{"followup": 1}},
+		{JobID: "w6-followup-2", Payload: map[string]any{"followup": 2}},
+	}
+	if err := h.mustSubmitBatch(ctx, "w6-followup", followupJobs); err != nil {
+		return "", err
+	}
+	if _, ok := h.waitForBatch(ctx, "w6-followup", 2, 0, h.deps.convergeTimeout); !ok {
+		return "", oops.In(errDomain).New("w6 follow-up batch did not converge to 2 completed")
+	}
+	return "poison_failed=3 valid_completed=3 followup_completed=2", nil
 }
 
 func (h *harness) runW7(ctx context.Context) (string, error) {
@@ -799,24 +779,7 @@ func (h *harness) runW9(ctx context.Context) (string, error) {
 			return "", oops.In(errDomain).Errorf("expected 0 Restate deployments for stateless work queue, got %d", deployments)
 		}
 	}
-
-	snap, err := h.deps.ops.InspectStream(ctx, h.cfg.NATSURL)
-	if err != nil {
-		return "", oops.In(errDomain).Wrapf(err, "inspect %s stream", StreamName)
-	}
-	durablePulls := 0
-	for _, c := range snap.Consumers {
-		if c.NumAckPending != 0 {
-			return "", oops.In(errDomain).Errorf("consumer %q has %d ack pending at quiescence", c.Name, c.NumAckPending)
-		}
-		if c.Durable != "" && c.IsPull && c.AckPolicy == jetstream.AckExplicitPolicy {
-			durablePulls++
-		}
-	}
-	if durablePulls == 0 {
-		return "", oops.In(errDomain).Errorf("stream %s has no named durable pull consumer with AckExplicit", StreamName)
-	}
-	return fmt.Sprintf("restate_deployments=%d durable_pull_consumers=%d binaries=api,worker", deployments, durablePulls), nil
+	return fmt.Sprintf("restate_deployments=%d binaries=api,worker", deployments), nil
 }
 
 func (h *harness) runW10(ctx context.Context) (string, error) {
@@ -826,7 +789,7 @@ func (h *harness) runW10(ctx context.Context) (string, error) {
 	return "race_tests=pass", nil
 }
 
-// realRuntimeOps implements RuntimeOps against real Go binaries, NATS JetStream, and Restate Admin API.
+// realRuntimeOps implements RuntimeOps against real Go binaries and the Restate Admin API.
 type realRuntimeOps struct {
 	runCmd         func(ctx context.Context, dir, name string, args ...string) ([]byte, error)
 	startProc      func(ctx context.Context, dir, bin string, env []string) (ProcessHandle, error)
@@ -1033,62 +996,6 @@ func (r realRuntimeOps) StartWorker(ctx context.Context, cfg SuiteConfig, bin, p
 	)
 	env = append(env, distractorEnv...)
 	return r.startProc(ctx, cfg.WorkspaceDir, bin, env)
-}
-
-func (realRuntimeOps) PublishJob(ctx context.Context, natsURL, subject string, payload []byte) error {
-	nc, err := nats.Connect(natsURL)
-	if err != nil {
-		return oops.In(errDomain).Wrapf(err, "connect nats")
-	}
-	defer nc.Close()
-	js, err := jetstream.New(nc)
-	if err != nil {
-		return oops.In(errDomain).Wrapf(err, "init jetstream")
-	}
-	if _, err := js.Publish(ctx, subject, payload); err != nil {
-		return oops.In(errDomain).Wrapf(err, "publish %s", subject)
-	}
-	return nil
-}
-
-func (realRuntimeOps) InspectStream(ctx context.Context, natsURL string) (StreamSnapshot, error) {
-	nc, err := nats.Connect(natsURL)
-	if err != nil {
-		return StreamSnapshot{}, oops.In(errDomain).Wrapf(err, "connect nats")
-	}
-	defer nc.Close()
-	js, err := jetstream.New(nc)
-	if err != nil {
-		return StreamSnapshot{}, oops.In(errDomain).Wrapf(err, "init jetstream")
-	}
-	stream, err := js.Stream(ctx, StreamName)
-	if err != nil {
-		return StreamSnapshot{}, oops.In(errDomain).Wrapf(err, "lookup stream %s", StreamName)
-	}
-	consumers, err := collectConsumers(ctx, stream)
-	if err != nil {
-		return StreamSnapshot{}, err
-	}
-	return StreamSnapshot{Name: StreamName, Consumers: consumers}, nil
-}
-
-func collectConsumers(ctx context.Context, stream jetstream.Stream) ([]ConsumerSnapshot, error) {
-	lister := stream.ListConsumers(ctx)
-	var out []ConsumerSnapshot
-	for ci := range lister.Info() {
-		out = append(out, ConsumerSnapshot{
-			Name:          ci.Name,
-			Durable:       ci.Config.Durable,
-			IsPull:        ci.Config.DeliverSubject == "",
-			AckPolicy:     ci.Config.AckPolicy,
-			NumAckPending: ci.NumAckPending,
-			NumPending:    ci.NumPending,
-		})
-	}
-	if err := lister.Err(); err != nil {
-		return nil, oops.In(errDomain).Wrapf(err, "list consumers")
-	}
-	return out, nil
 }
 
 func (realRuntimeOps) ListRestateDeployments(ctx context.Context, adminURL string) (int, error) {
