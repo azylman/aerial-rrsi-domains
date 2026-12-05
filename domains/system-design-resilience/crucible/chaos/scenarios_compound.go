@@ -87,6 +87,9 @@ func (sr *suiteRunner) runR11(ctx context.Context) (string, int, error) {
 			if startErr != nil {
 				return fmt.Errorf("start replacement replica 3 during drain: %w", startErr)
 			}
+			if addErr := proxy.AddTarget("http://" + net.JoinHostPort(sr.cfg.AdvertiseHost, strconv.Itoa(rep3Port))); addErr != nil {
+				return fmt.Errorf("add replacement replica 3 to proxy: %w", addErr)
+			}
 			return nil
 		},
 		func() error { return waitBarrier(ctx, rel3Responded, "r11 rel3-x 200 OK") },
@@ -99,6 +102,7 @@ func (sr *suiteRunner) runR11(ctx context.Context) (string, int, error) {
 		return "", 0, err
 	}
 	killQuietly(rep2.handle)
+	proxy.RemoveTarget("http://" + net.JoinHostPort(sr.cfg.AdvertiseHost, strconv.Itoa(rep2.restatePort)))
 	sr.cb.ClearRule("/r11/rel3-x")
 
 	if dupErr := sr.publishR11DuplicateEvents(ctx, rel3.ID); dupErr != nil {
@@ -111,6 +115,7 @@ func (sr *suiteRunner) runR11(ctx context.Context) (string, int, error) {
 	if drainErr := verifyGracefulDrain(stopCtx, rep1, stopDone); drainErr != nil {
 		return "", 2, drainErr
 	}
+	proxy.RemoveTarget("http://" + net.JoinHostPort(sr.cfg.AdvertiseHost, strconv.Itoa(rep1.restatePort)))
 
 	if err := sr.verifyR11Convergence(ctx, rep3.baseURL, rel1.ID, rel2.ID, rel3.ID, statusPaths); err != nil {
 		return "", 6, err

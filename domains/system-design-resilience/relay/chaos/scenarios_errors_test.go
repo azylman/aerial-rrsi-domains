@@ -413,7 +413,9 @@ func TestScenarioInvariantViolations(t *testing.T) {
 	resp, err := client.Do(req)
 	require.NoError(t, err)
 	require.NoError(t, resp.Body.Close())
-	require.Len(t, cs.Dispatches("/bad-body"), 1)
+	badBodyRecs, err := cs.WaitForDispatches(t.Context(), "/bad-body", 1)
+	require.NoError(t, err)
+	require.Len(t, badBodyRecs, 1)
 
 	srNilPub := &suiteRunner{
 		cfg:   SuiteConfig{HTTPClient: client},

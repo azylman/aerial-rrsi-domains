@@ -342,7 +342,9 @@ func TestCallbackServerBarriersHangAndWaiters(t *testing.T) {
 	require.NoError(t, hangResp2.Body.Close())
 	require.Equal(t, http.StatusOK, hangResp2.StatusCode)
 	require.Len(t, cs.Attempts("/cb/hang"), 2)
-	require.Len(t, cs.Dispatches("/cb/hang"), 1)
+	hangRecs, err := cs.WaitForDispatches(ctx, "/cb/hang", 1)
+	require.NoError(t, err)
+	require.Len(t, hangRecs, 1)
 
 	// Per-attempt Delays override: first attempt delays 150ms (times out on 25ms client), second succeeds immediately.
 	cs.SetRule("/cb/per-delay", FaultRule{Delays: []time.Duration{150 * time.Millisecond}})
