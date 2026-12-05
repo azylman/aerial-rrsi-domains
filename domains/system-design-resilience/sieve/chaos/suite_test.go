@@ -18,9 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats-server/v2/server"
-	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 )
 
@@ -61,13 +58,10 @@ type fakeSieveSystem struct {
 	buildErr       error
 	startAPIErr    error
 	startWorkerErr error
-	publishErr     error
-	inspectErr     error
 	restateErr     error
 	raceErr        error
 
 	restateDeployments int
-	streamSnap         StreamSnapshot
 	workerSeq          int
 	workers            map[int]context.CancelFunc
 	workerWG           sync.WaitGroup
@@ -80,19 +74,6 @@ func newFakeSieveSystem(t *testing.T) *fakeSieveSystem {
 		seen:    make(map[string]bool),
 		queue:   make(chan fakeJob, 512),
 		workers: make(map[int]context.CancelFunc),
-		streamSnap: StreamSnapshot{
-			Name: StreamName,
-			Consumers: []ConsumerSnapshot{
-				{
-					Name:          "sieve-workers",
-					Durable:       "sieve-workers",
-					IsPull:        true,
-					AckPolicy:     jetstream.AckExplicitPolicy,
-					NumAckPending: 0,
-					NumPending:    0,
-				},
-			},
-		},
 	}
 
 	mux := http.NewServeMux()
@@ -300,17 +281,6 @@ func (s *fakeSieveSystem) processJob(ctx context.Context, processorURL string, j
 	}
 }
 
-func (s *fakeSieveSystem) PublishJob(_ context.Context, _, _ string, _ []byte) error {
-	return s.publishErr
-}
-
-func (s *fakeSieveSystem) InspectStream(_ context.Context, _ string) (StreamSnapshot, error) {
-	if s.inspectErr != nil {
-		return StreamSnapshot{}, s.inspectErr
-	}
-	return s.streamSnap, nil
-}
-
 func (s *fakeSieveSystem) ListRestateDeployments(_ context.Context, _ string) (int, error) {
 	if s.restateErr != nil {
 		return 0, s.restateErr
@@ -392,14 +362,30 @@ func TestRunSuite_SetupFailures(t *testing.T) {
 	}
 }
 
-func TestRunSuite_W9ArchitectureGateFailures(t *testing.T) {
+func TestRunSuite_W9ArchitectureGate(t *testing.T) {
 	t.Parallel()
+
+	t.Run("passes_with_zero_restate_deployments_and_no_jetstream", func(t *testing.T) {
+		t.Parallel()
+		sys := newFakeSieveSystem(t)
+		h := &harness{
+			cfg: SuiteConfig{
+				RestateAdminURL: "http://127.0.0.1:9070",
+			},
+			deps:      testDeps(sys),
+			apiBin:    "/fake/api",
+			workerBin: "/fake/worker",
+		}
+		detail, err := h.runW9(t.Context())
+		require.NoError(t, err)
+		require.Contains(t, detail, "restate_deployments=0")
+		require.Contains(t, detail, "binaries=api,worker")
+	})
+
 	cases := []struct {
 		name        string
 		deployments int
 		restateErr  error
-		inspectErr  error
-		consumers   []ConsumerSnapshot
 		wantErr     string
 	}{
 		{
@@ -412,25 +398,6 @@ func TestRunSuite_W9ArchitectureGateFailures(t *testing.T) {
 			restateErr: errors.New("admin unreachable"),
 			wantErr:    "list restate deployments",
 		},
-		{
-			name:       "inspect_stream_error",
-			inspectErr: errors.New("no stream"),
-			wantErr:    "inspect SIEVE_JOBS stream",
-		},
-		{
-			name: "ack_pending_nonzero",
-			consumers: []ConsumerSnapshot{
-				{Name: "c1", Durable: "c1", AckPolicy: jetstream.AckExplicitPolicy, NumAckPending: 2},
-			},
-			wantErr: "ack pending",
-		},
-		{
-			name: "no_durable_pull_consumer",
-			consumers: []ConsumerSnapshot{
-				{Name: "push", Durable: "push", IsPull: false, AckPolicy: jetstream.AckExplicitPolicy},
-			},
-			wantErr: "no named durable pull consumer",
-		},
 	}
 
 	for _, tc := range cases {
@@ -439,13 +406,8 @@ func TestRunSuite_W9ArchitectureGateFailures(t *testing.T) {
 			sys := newFakeSieveSystem(t)
 			sys.restateDeployments = tc.deployments
 			sys.restateErr = tc.restateErr
-			sys.inspectErr = tc.inspectErr
-			if tc.consumers != nil {
-				sys.streamSnap.Consumers = tc.consumers
-			}
 			h := &harness{
 				cfg: SuiteConfig{
-					NATSURL:         "nats://test:4222",
 					RestateAdminURL: "http://127.0.0.1:9070",
 				},
 				deps:      testDeps(sys),
@@ -474,50 +436,10 @@ func TestVerifyRetryAfter(t *testing.T) {
 	require.ErrorContains(t, verifyRetryAfter(tooFast, 300*time.Millisecond), "Retry-After=2s")
 }
 
-func TestRealRuntimeOps_NATSAndRestate(t *testing.T) {
+func TestRealRuntimeOps_Restate(t *testing.T) {
 	t.Parallel()
 
-	// Embedded NATS with JetStream.
-	opts := &server.Options{
-		Host:      "127.0.0.1",
-		Port:      -1,
-		JetStream: true,
-		StoreDir:  t.TempDir(),
-	}
-	ns, err := server.NewServer(opts)
-	require.NoError(t, err)
-	go ns.Start()
-	require.True(t, ns.ReadyForConnections(5*time.Second))
-	t.Cleanup(ns.Shutdown)
-
-	nc, err := nats.Connect(ns.ClientURL())
-	require.NoError(t, err)
-	t.Cleanup(nc.Close)
-
 	ops := newRealRuntimeOps()
-	// Lookup before stream exists returns error.
-	_, err = ops.InspectStream(t.Context(), ns.ClientURL())
-	require.ErrorContains(t, err, "lookup stream")
-
-	js, err := jetstream.New(nc)
-	require.NoError(t, err)
-	stream, err := js.CreateStream(t.Context(), jetstream.StreamConfig{
-		Name:     StreamName,
-		Subjects: []string{"jobs.>"},
-	})
-	require.NoError(t, err)
-	_, err = stream.CreateConsumer(t.Context(), jetstream.ConsumerConfig{
-		Durable:   "sieve-workers",
-		AckPolicy: jetstream.AckExplicitPolicy,
-	})
-	require.NoError(t, err)
-
-	require.NoError(t, ops.PublishJob(t.Context(), ns.ClientURL(), "jobs.b1.j1", []byte(`{"job_id":"j1"}`)))
-	snap, err := ops.InspectStream(t.Context(), ns.ClientURL())
-	require.NoError(t, err)
-	require.Equal(t, StreamName, snap.Name)
-	require.Len(t, snap.Consumers, 1)
-	require.Equal(t, "sieve-workers", snap.Consumers[0].Durable)
 
 	// Mock Restate Admin /deployments endpoint.
 	restateSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -664,10 +586,7 @@ func TestRealRuntimeOps_StartAPIAndErrors(t *testing.T) {
 	require.ErrorContains(t, err, "build ./cmd/api")
 	require.ErrorContains(t, ops.RunRaceTests(t.Context(), "/tmp/ws"), "go test -race")
 
-	// NATS & Restate error branches.
-	require.Error(t, ops.PublishJob(t.Context(), "nats://127.0.0.1:1", "jobs.a.b", nil))
-	_, err = ops.InspectStream(t.Context(), "nats://127.0.0.1:1")
-	require.Error(t, err)
+	// Restate error branches.
 	_, err = ops.ListRestateDeployments(t.Context(), "://bad-url")
 	require.Error(t, err)
 	_, err = ops.ListRestateDeployments(t.Context(), "http://127.0.0.1:1")
@@ -715,13 +634,14 @@ func TestRunSuite_ScenarioFailurePaths(t *testing.T) {
 	t.Parallel()
 	sys := newFakeSieveSystem(t)
 	sys.raceErr = errors.New("race detected")
-	sys.publishErr = errors.New("publish failed")
+	sys.restateDeployments = 1
 
 	cfg := SuiteConfig{
-		WorkspaceDir: "/tmp/ws",
-		DatabaseURL:  "postgres://test",
-		NATSURL:      "nats://test:4222",
-		deps:         testDeps(sys),
+		WorkspaceDir:    "/tmp/ws",
+		DatabaseURL:     "postgres://test",
+		NATSURL:         "nats://test:4222",
+		RestateAdminURL: "http://127.0.0.1:9070",
+		deps:            testDeps(sys),
 	}
 	rep := RunSuite(t.Context(), cfg)
 	require.False(t, rep.Passed)
@@ -951,7 +871,7 @@ func TestScenarios_W5ToW8Violations(t *testing.T) {
 		mu        sync.Mutex
 		summaries = map[string]batchSummary{
 			"w5-batch": {BatchID: "w5-batch", Total: 4, Completed: 2, Failed: 2},
-			"w6-batch": {BatchID: "w6-batch", Total: 3, Completed: 3},
+			"w6-batch": {BatchID: "w6-batch", Total: 6, Completed: 3, Failed: 3},
 		}
 	)
 	stubAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1076,10 +996,27 @@ func TestScenarios_W5ToW8Violations(t *testing.T) {
 	_, err = h.runW5(t.Context())
 	require.ErrorContains(t, err, "Idempotency-Key")
 
-	// W6 ack pending remaining.
-	sys.streamSnap.Consumers = []ConsumerSnapshot{{Name: "c", Durable: "c", IsPull: true, NumAckPending: 1}}
+	// W6 poison job retried (>1 attempt) and follow-up batch not converging.
+	procSrv.Reset()
+	procSrv.mu.Lock()
+	procSrv.calls = append(procSrv.calls,
+		ProcessorCall{JobID: "w6-poison-1", StatusCode: http.StatusUnprocessableEntity},
+		ProcessorCall{JobID: "w6-poison-1", StatusCode: http.StatusUnprocessableEntity},
+	)
+	procSrv.mu.Unlock()
 	_, err = h.runW6(t.Context())
-	require.ErrorContains(t, err, "unacked or pending")
+	require.ErrorContains(t, err, "w6-poison-1 attempted 2 times")
+
+	procSrv.Reset()
+	procSrv.mu.Lock()
+	procSrv.calls = append(procSrv.calls,
+		ProcessorCall{JobID: "w6-poison-1", StatusCode: http.StatusUnprocessableEntity},
+		ProcessorCall{JobID: "w6-poison-2", StatusCode: http.StatusBadRequest},
+		ProcessorCall{JobID: "w6-poison-3", StatusCode: http.StatusUnprocessableEntity},
+	)
+	procSrv.mu.Unlock()
+	_, err = h.runW6(t.Context())
+	require.ErrorContains(t, err, "w6 follow-up batch did not converge")
 
 	// W7 timeout waiting for in-flight job.
 	_, err = h.runW7(t.Context())

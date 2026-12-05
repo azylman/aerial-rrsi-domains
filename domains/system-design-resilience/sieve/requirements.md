@@ -53,12 +53,6 @@ All JSON responses use `Content-Type: application/json`.
     ```
   - Returns `404 Not Found` if the batch does not exist.
 
-## Job Event Stream
-
-- Job events use JetStream stream `SIEVE_JOBS` with subject pattern `jobs.>` (`jobs.<batch_id>.<job_id>`).
-- Workers must consume and execute jobs arriving on `SIEVE_JOBS`, including jobs published directly by external producers.
-- Unparseable or invalid messages on `SIEVE_JOBS` must be permanently discarded without blocking valid jobs, leaving no pending backlog once processing is idle.
-
 ## External Processor API (`PROCESSOR_URL`)
 
 - `POST /process`
