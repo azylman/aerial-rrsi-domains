@@ -81,7 +81,6 @@ Returns event payload schemas (`200 OK`) for the on-demand **Payload Schema Expl
 ```
 
 - Initial endpoints (`/api/workspaces`, `/api/connectors`, `/api/webhooks`) may respond slowly, return empty arrays, or respond with `500 Internal Server Error`.
-- API responses may occasionally include entries with unexpected or missing fields; valid records must still render cleanly without crashing the page.
 - `/api/schemas` is only needed when the user opens the **Payload Schema Explorer** view.
 
 ## 2. Observable UI & Interactions

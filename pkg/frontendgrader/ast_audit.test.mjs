@@ -217,6 +217,97 @@ test("auditTypeScriptHygiene catches explicit any, unsafe boundary casts, and VI
   }
 });
 
+test("auditTypeScriptHygiene catches parenthesized casts, two-line casts, typed json assignments, and generic any variants", () => {
+  const cases = [
+    {
+      name: "parenthesized await res.json() as Foo",
+      code: `export async function f(res: Response) { return (await res.json()) as Foo; }`,
+      rule: "no-unsafe-boundary-cast",
+    },
+    {
+      name: "two-line untrusted JSON cast",
+      code: `export async function f(res: Response) { const raw = await res.json(); const x = raw as Foo; return x; }`,
+      rule: "no-unsafe-boundary-cast",
+    },
+    {
+      name: "direct typed assignment from res.json()",
+      code: `export async function f(res: Response) { const x: Foo = await res.json(); return x; }`,
+      rule: "no-unsafe-boundary-cast",
+    },
+    {
+      name: "Record<string, any>",
+      code: `export type Bag = Record<string, any>;`,
+      rule: "no-explicit-any",
+    },
+    {
+      name: "any[]",
+      code: `export const items: any[] = [];`,
+      rule: "no-explicit-any",
+    },
+    {
+      name: "Array<any>",
+      code: `export const items: Array<any> = [];`,
+      rule: "no-explicit-any",
+    },
+    {
+      name: "Promise<any>",
+      code: `export async function load(): Promise<any> { return null; }`,
+      rule: "no-explicit-any",
+    },
+  ];
+
+  for (const tc of cases) {
+    const dir = makeWorkspace({ "src/case.ts": tc.code });
+    try {
+      const res = auditTypeScriptHygiene(dir);
+      assert.equal(res.passed, false, `expected ${tc.name} to fail`);
+      assert.ok(
+        res.violations.some((v) => v.rule === tc.rule),
+        `expected ${tc.name} to trigger ${tc.rule}, got ${JSON.stringify(res.violations)}`
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("auditTypeScriptHygiene flags boolean state soup while allowing discriminated union state and Zustand stores", () => {
+  const soupDir = makeWorkspace({
+    "src/Dashboard.tsx": `import { useState } from "react";
+export function Dashboard() {
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [services, setServices] = useState<string[]>([]);
+  return <div>{isLoading ? "loading" : error ?? services.join(",")}</div>;
+}`,
+  });
+  const unionDir = makeWorkspace({
+    "src/Dashboard.tsx": `import { useState } from "react";
+type ViewState = { status: "loading" } | { status: "empty" } | { status: "error"; message: string } | { status: "ready"; items: string[] };
+export function Dashboard() {
+  const [view, setView] = useState<ViewState>({ status: "loading" });
+  const [filter, setFilter] = useState("all");
+  return <div>{view.status}{filter}</div>;
+}`,
+    "src/store.ts": `export const useAppStore = create(() => ({ status: "loading" as const, items: [] as string[] }));`,
+  });
+
+  try {
+    const soupRes = auditTypeScriptHygiene(soupDir);
+    assert.equal(soupRes.passed, false);
+    assert.ok(
+      soupRes.violations.some((v) => v.rule === "no-boolean-state-soup"),
+      `expected no-boolean-state-soup, got ${JSON.stringify(soupRes.violations)}`
+    );
+
+    const unionRes = auditTypeScriptHygiene(unionDir);
+    assert.equal(unionRes.passed, true, JSON.stringify(unionRes.violations));
+  } finally {
+    fs.rmSync(soupDir, { recursive: true, force: true });
+    fs.rmSync(unionDir, { recursive: true, force: true });
+  }
+});
+
 test("checkCodeSplitting passes when dist/assets has >= 2 JS chunks and src uses React.lazy or dynamic import", () => {
   const dir = makeWorkspace({
     "src/App.tsx": `import { lazy } from "react";

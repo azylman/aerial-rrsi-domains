@@ -84,7 +84,6 @@ Returns a detailed audit log and configuration diff feed (`200 OK`) for the on-d
 ```
 
 - Initial endpoints (`/api/services`, `/api/incidents`, `/api/deployments`) may respond slowly, return empty arrays, or respond with `500 Internal Server Error`.
-- Responses from `/api/stream` or `/api/incidents` may occasionally include corrupted JSON or entries with unexpected or missing fields; valid records must still render cleanly without crashing the page.
 - `/api/audit` is only needed when the user opens the **Audit Inspector** view.
 
 ## 2. Observable UI & Interactions
