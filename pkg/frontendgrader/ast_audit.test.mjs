@@ -4,9 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  auditTypeScriptHygiene,
   auditWorkspace,
+  checkCodeSplitting,
   checkReactCompilerConfig,
   checkStoreCascadeRisk,
+  checkStrictTsConfig,
 } from "./ast_audit.mjs";
 
 function makeWorkspace(files) {
@@ -108,6 +111,142 @@ export function BadContext() {
       findings.some((f) => f.file === "src/BadContext.tsx" && f.detail.includes("useContext")),
       "expected useContext(TelemetryContext) to be flagged"
     );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("checkStrictTsConfig passes with all strict flags and JSONC comments/trailing commas", () => {
+  const dir = makeWorkspace({
+    "tsconfig.json": `{
+      // Strict compiler options
+      "compilerOptions": {
+        "strict": true,
+        "noUncheckedIndexedAccess": true,
+        "exactOptionalPropertyTypes": true,
+        "verbatimModuleSyntax": true,
+        "moduleResolution": "bundler",
+      },
+    }`,
+  });
+
+  try {
+    const res = checkStrictTsConfig(dir);
+    assert.equal(res.passed, true);
+    assert.equal(res.file, "tsconfig.json");
+    assert.deepEqual(res.missing, []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("checkStrictTsConfig reports missing strict flags and missing tsconfig.json", () => {
+  const emptyDir = makeWorkspace({});
+  const partialDir = makeWorkspace({
+    "tsconfig.json": JSON.stringify({
+      compilerOptions: {
+        strict: true,
+        moduleResolution: "node",
+      },
+    }),
+  });
+
+  try {
+    const missingRes = checkStrictTsConfig(emptyDir);
+    assert.equal(missingRes.passed, false);
+    assert.equal(missingRes.file, null);
+    assert.equal(missingRes.missing.length, 5);
+
+    const partialRes = checkStrictTsConfig(partialDir);
+    assert.equal(partialRes.passed, false);
+    assert.equal(partialRes.file, "tsconfig.json");
+    assert.deepEqual(partialRes.missing, [
+      "noUncheckedIndexedAccess",
+      "exactOptionalPropertyTypes",
+      "verbatimModuleSyntax",
+      "moduleResolution",
+    ]);
+  } finally {
+    fs.rmSync(emptyDir, { recursive: true, force: true });
+    fs.rmSync(partialDir, { recursive: true, force: true });
+  }
+});
+
+test("auditTypeScriptHygiene passes on clean typed code and server-only .env.example", () => {
+  const dir = makeWorkspace({
+    ".env.example": "WEBHOOK_SIGNING_SECRET=whsec_example_server_only\nVITE_APP_NAME=Verge\n",
+    "src/api.ts": `export async function fetchItems(): Promise<unknown> {
+      const res = await fetch("/api/items");
+      const raw: unknown = await res.json();
+      return raw;
+    }`,
+    "src/api.test.ts": `const x: any = JSON.parse("{}") as any; console.log(x);`,
+  });
+
+  try {
+    const res = auditTypeScriptHygiene(dir);
+    assert.equal(res.passed, true, JSON.stringify(res.violations));
+    assert.deepEqual(res.violations, []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("auditTypeScriptHygiene catches explicit any, unsafe boundary casts, and VITE_* secrets", () => {
+  const dir = makeWorkspace({
+    ".env.local": "VITE_WEBHOOK_SECRET=whsec_leaked\n",
+    "src/bad.ts": `export async function load(res: Response) {
+      const data = await res.json() as Record<string, string>;
+      const parsed = JSON.parse("{}") as unknown as number;
+      const val: any = data;
+      const key = import.meta.env.VITE_API_KEY;
+      return { parsed, val, key };
+    }`,
+  });
+
+  try {
+    const res = auditTypeScriptHygiene(dir);
+    assert.equal(res.passed, false);
+    const rules = new Set(res.violations.map((v) => v.rule));
+    assert.ok(rules.has("no-explicit-any"));
+    assert.ok(rules.has("no-unsafe-boundary-cast"));
+    assert.ok(rules.has("no-vite-client-secret"));
+    assert.ok(res.violations.some((v) => v.file === ".env.local" && v.rule === "no-vite-client-secret"));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("checkCodeSplitting passes when dist/assets has >= 2 JS chunks and src uses React.lazy or dynamic import", () => {
+  const dir = makeWorkspace({
+    "src/App.tsx": `import { lazy } from "react";
+const Inspector = lazy(() => import("./Inspector"));
+export function App() { return <Inspector />; }`,
+    "dist/assets/index-abc123.js": "console.log('entry');",
+    "dist/assets/Inspector-def456.js": "console.log('lazy');",
+  });
+
+  try {
+    const res = checkCodeSplitting(dir);
+    assert.equal(res.passed, true);
+    assert.equal(res.jsChunkCount, 2);
+    assert.equal(res.hasLazyImport, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("checkCodeSplitting fails when single bundle or missing lazy import", () => {
+  const dir = makeWorkspace({
+    "src/App.tsx": `export function App() { return <main>Single</main>; }`,
+    "dist/assets/index-abc123.js": "console.log('entry');",
+  });
+
+  try {
+    const res = checkCodeSplitting(dir);
+    assert.equal(res.passed, false);
+    assert.equal(res.jsChunkCount, 1);
+    assert.equal(res.hasLazyImport, false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
