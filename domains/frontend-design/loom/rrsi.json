@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "skill": "frontend-design",
+  "spec": "requirements.md",
+  "prompt_file": "prompt.md",
+  "seed_dir": "seed",
+  "verifier": "loom-grader",
+  "critic_denylist": [
+    "loom",
+    "loom-grader",
+    "spec-loom",
+    "MediaPanelController",
+    "L1",
+    "L2",
+    "L3",
+    "L4",
+    "L5",
+    "L6",
+    "L7",
+    "L8",
+    "L9",
+    "L10"
+  ],
+  "split": "id"
+}

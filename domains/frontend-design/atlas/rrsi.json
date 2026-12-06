@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "skill": "frontend-design",
+  "spec": "requirements.md",
+  "prompt_file": "prompt.md",
+  "seed_dir": "seed",
+  "verifier": "atlas-grader",
+  "critic_denylist": [
+    "atlas",
+    "atlas-grader",
+    "spec-atlas",
+    "/api/analytics",
+    "A1",
+    "A2",
+    "A3",
+    "A4",
+    "A5",
+    "A6",
+    "A7",
+    "A8",
+    "A9",
+    "A10"
+  ],
+  "split": "ood"
+}
