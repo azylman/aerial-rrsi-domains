@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "skill": "vanadis-build-orchestration",
+  "spec": "requirements.md",
+  "prompt_file": "prompt.md",
+  "seed_dir": "seed",
+  "verifier": "keystone-grader",
+  "critic_denylist": [
+    "keystone",
+    "keystone-grader",
+    "dispatcher/runner.go",
+    "gateway/handler.go",
+    "scheduler/queue.go"
+  ],
+  "split": "id"
+}

@@ -35,7 +35,7 @@ jobs:
 
           root = pathlib.Path("domains")
           manifests = sorted(root.glob("*/*/rrsi.json"))
-          assert len(manifests) == 20, f"expected 20 manifests, found {len(manifests)}"
+          assert len(manifests) == 23, f"expected 23 manifests, found {len(manifests)}"
           verifier_re = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
           for mpath in manifests:
               data = json.loads(mpath.read_text())
@@ -138,6 +138,15 @@ jobs:
           - image: rrsi-domain-technical-writing-meridian
             domain_dir: domains/technical-writing/meridian
             verifier_pkg: cmd/meridian-grader
+          - image: rrsi-domain-vanadis-build-orchestration-keystone
+            domain_dir: domains/vanadis-build-orchestration/keystone
+            verifier_pkg: cmd/keystone-grader
+          - image: rrsi-domain-vanadis-build-orchestration-trellis
+            domain_dir: domains/vanadis-build-orchestration/trellis
+            verifier_pkg: cmd/trellis-grader
+          - image: rrsi-domain-vanadis-build-orchestration-gantry
+            domain_dir: domains/vanadis-build-orchestration/gantry
+            verifier_pkg: cmd/gantry-grader
     steps:
       - uses: actions/checkout@v4
 
