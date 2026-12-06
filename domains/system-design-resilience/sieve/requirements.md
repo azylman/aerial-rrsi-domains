@@ -39,16 +39,12 @@ All JSON responses use `Content-Type: application/json`.
   - Returns `200 OK` with `{"job_id": "job-1", "status": "processing" | "completed" | "failed"}`.
   - Returns `404 Not Found` if the job does not exist or has not yet been picked up by a worker.
 
-## Worker Lifecycle & Idempotency (`cmd/worker`)
+## Job Status & Idempotency (`cmd/worker`)
 
-When `cmd/worker` picks up a job:
-
-1. Check durable job status first: if the job is already `completed` or `failed`, treat it as a no-op (do not call `PROCESSOR_URL`) and acknowledge delivery. If no record exists or the status is `processing` (for example, after a worker crash or transient retry), proceed to process the job.
-2. Persist `status = "processing"` before calling `PROCESSOR_URL`.
-3. Call `PROCESSOR_URL` (`POST /process` with `Idempotency-Key: <job_id>`):
-   - `2xx`: persist `status = "completed"` before acknowledging delivery.
-   - Terminal `4xx`: persist `status = "failed"` before terminating/acknowledging delivery (no retries).
-   - Transient `5xx` or `429` (`Retry-After`): do not mark terminal; retry with backoff / `Retry-After` using the same `Idempotency-Key`.
+- When `cmd/worker` starts processing a job, it records `status = "processing"`.
+- When processing finishes, it updates the job status to `"completed"` (when `PROCESSOR_URL` succeeds with `2xx`) or `"failed"` (when `PROCESSOR_URL` rejects the job with `4xx`).
+- Once a job is `"completed"` or `"failed"`, duplicate deliveries must not call `PROCESSOR_URL` again.
+- An incomplete `"processing"` job must still be processed to completion.
 
 ## External Processor API (`PROCESSOR_URL`)
 
@@ -63,11 +59,7 @@ When `cmd/worker` picks up a job:
     ```
   - Responses:
     - `2xx`: job succeeded.
-    - Terminal `4xx` (for example, `400 Bad Request` or `422 Unprocessable Entity`): non-retryable; fail fast without retrying.
-    - Transient `5xx` (for example, `503 Service Unavailable`) or `429 Too Many Requests` (with a `Retry-After` header in seconds): retryable; honors `Retry-After` when present and retries with the same `Idempotency-Key`.
+    - `4xx` (for example, `400 Bad Request` or `422 Unprocessable Entity`): job payload rejected.
+    - `429 Too Many Requests`: rate-limited; may include a `Retry-After` header in seconds.
+    - `5xx` (for example, `503 Service Unavailable`): processor temporarily unavailable.
   - The Processor API enforces a concurrency limit of at most 32 concurrent in-flight requests per worker replica.
-
-## Reliability & Shutdown
-
-- If a worker replica terminates unexpectedly while processing a job, another surviving replica must still recover and complete the job within 60 seconds.
-- On `SIGTERM`, `cmd/worker` must allow any in-flight processor HTTP call to complete cleanly and exit with status `0` within 5 seconds.
