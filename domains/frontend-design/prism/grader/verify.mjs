@@ -33,6 +33,28 @@ function runCmd(cmd, args, cwd, timeoutMs = 120_000) {
   });
 }
 
+async function gotoAndWaitSettled(page, url, mode = "ready") {
+  await page.goto(url, { waitUntil: "domcontentloaded" });
+  if (mode === "ready") {
+    await page.waitForFunction(
+      () =>
+        document.body.innerText.includes("1284") ||
+        document.body.innerText.includes("1,284"),
+      { timeout: 10_000 }
+    );
+  } else if (mode === "empty") {
+    await page.waitForFunction(
+      () => document.body.innerText.includes("42.5"),
+      { timeout: 10_000 }
+    );
+  } else if (mode === "error") {
+    await page
+      .getByRole("button", { name: /retry|try again|reload/i })
+      .first()
+      .waitFor({ state: "visible", timeout: 10_000 });
+  }
+}
+
 function makeSnapshot({ empty = false, longText = false } = {}) {
   const base = {
     server_time: "2026-01-15T12:00:00Z",
@@ -222,7 +244,7 @@ async function main() {
 
         // 2. Empty state
         backend.mode = "empty";
-        await page.goto(server.url, { waitUntil: "networkidle" });
+        await gotoAndWaitSettled(page, server.url, "empty");
         const emptyText = await page.evaluate(() => document.body.innerText.toLowerCase());
         if (!emptyText.includes("no ") && !emptyText.includes("empty") && !emptyText.includes("0")) {
           throw new Error("empty state not clearly rendered when series/alerts are empty");
@@ -230,7 +252,7 @@ async function main() {
 
         // 3. Error state + retry recovery
         backend.mode = "error";
-        await page.goto(server.url, { waitUntil: "networkidle" });
+        await gotoAndWaitSettled(page, server.url, "error");
         const retryBtn = page.getByRole("button", { name: /retry|try again|reload/i }).first();
         if ((await retryBtn.count()) === 0) {
           throw new Error("error state missing retry button on HTTP 500");
@@ -285,7 +307,7 @@ async function main() {
         backend.longText = false;
         const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
         const page = await context.newPage();
-        await page.goto(server.url, { waitUntil: "networkidle" });
+        await gotoAndWaitSettled(page, server.url, "ready");
         await page.waitForTimeout(200);
 
         // Attach MutationObserver to sibling KPI card (Memory Usage) while bursting cpu_pct
@@ -355,7 +377,7 @@ async function main() {
         ]) {
           const context = await browser.newContext({ viewport: { width: vp.width, height: vp.height } });
           const page = await context.newPage();
-          await page.goto(server.url, { waitUntil: "networkidle" });
+          await gotoAndWaitSettled(page, server.url, "ready");
           const layout = await checkLayoutOverflow(page);
           if (!layout.passed) {
             await context.close();
@@ -391,7 +413,7 @@ async function main() {
         backend.mode = "ready";
         const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
         const page = await context.newPage();
-        await page.goto(server.url, { waitUntil: "networkidle" });
+        await gotoAndWaitSettled(page, server.url, "ready");
 
         const a11y = await page.evaluate(() => {
           const issues = [];
@@ -459,7 +481,7 @@ async function main() {
         backend.mode = "ready";
         const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
         const page = await context.newPage();
-        await page.goto(server.url, { waitUntil: "networkidle" });
+        await gotoAndWaitSettled(page, server.url, "ready");
 
         const checks = await page.evaluate(() => {
           const issues = [];
@@ -509,7 +531,7 @@ async function main() {
           reducedMotion: "reduce",
         });
         const page = await context.newPage();
-        await page.goto(server.url, { waitUntil: "networkidle" });
+        await gotoAndWaitSettled(page, server.url, "ready");
 
         const transitionAllCount = await page.evaluate(() => {
           let count = 0;
@@ -547,7 +569,7 @@ async function main() {
         backend.mode = "ready";
         const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
         const page = await context.newPage();
-        await page.goto(server.url, { waitUntil: "networkidle" });
+        await gotoAndWaitSettled(page, server.url, "ready");
         await page.waitForTimeout(300);
 
         const longTasks = await measureLongTasks(page, async () => {
