@@ -86,8 +86,10 @@ func CheckServicePrefixedNames(tools []Tool, expectedPrefix string) error {
 	return nil
 }
 
-// CheckToolAnnotations verifies every tool defines readOnlyHint, destructiveHint,
-// and idempotentHint with semantics matching the tool's action.
+// CheckToolAnnotations verifies every tool defines readOnlyHint and idempotentHint
+// with semantics matching the tool's action, and requires destructiveHint on
+// non-read-only tools (allowing it to be omitted or false on read-only tools per
+// the MCP spec and go-sdk/mcp.ToolAnnotations).
 func CheckToolAnnotations(tools []Tool) error {
 	if len(tools) == 0 {
 		return errors.New("no tools returned by tools/list")
@@ -98,25 +100,46 @@ func CheckToolAnnotations(tools []Tool) error {
 			errs = append(errs, fmt.Sprintf("%q missing annotations", t.Name))
 			continue
 		}
-		if t.Annotations.ReadOnlyHint == nil || t.Annotations.DestructiveHint == nil || t.Annotations.IdempotentHint == nil {
-			errs = append(errs, fmt.Sprintf("%q must set readOnlyHint, destructiveHint, and idempotentHint", t.Name))
+		if t.Annotations.ReadOnlyHint == nil || t.Annotations.IdempotentHint == nil {
+			errs = append(errs, fmt.Sprintf("%q must set readOnlyHint and idempotentHint", t.Name))
 			continue
 		}
 		ro := *t.Annotations.ReadOnlyHint
-		dest := *t.Annotations.DestructiveHint
-
 		action := extractActionSegment(t.Name)
-		if _, isRead := readOnlyActions[action]; isRead {
+		_, isRead := readOnlyActions[action]
+		_, isDest := destructiveActions[action]
+		_, isMut := mutatingActions[action]
+
+		switch {
+		case isRead:
+			dest := t.Annotations.DestructiveHint != nil && *t.Annotations.DestructiveHint
 			if !ro || dest {
 				errs = append(errs, fmt.Sprintf("%q is a read tool but has readOnlyHint=%v destructiveHint=%v", t.Name, ro, dest))
 			}
-		} else if _, isDest := destructiveActions[action]; isDest {
+		case isDest:
+			if t.Annotations.DestructiveHint == nil {
+				errs = append(errs, fmt.Sprintf("%q is a destructive tool and must set destructiveHint=true", t.Name))
+				continue
+			}
+			dest := *t.Annotations.DestructiveHint
 			if !dest || ro {
 				errs = append(errs, fmt.Sprintf("%q is a destructive tool but has readOnlyHint=%v destructiveHint=%v", t.Name, ro, dest))
 			}
-		} else if _, isMut := mutatingActions[action]; isMut {
+		case isMut:
 			if ro {
 				errs = append(errs, fmt.Sprintf("%q is a mutating tool but has readOnlyHint=true", t.Name))
+				continue
+			}
+			if t.Annotations.DestructiveHint == nil {
+				errs = append(errs, fmt.Sprintf("%q is a mutating tool and must set destructiveHint", t.Name))
+			}
+		case ro:
+			if t.Annotations.DestructiveHint != nil && *t.Annotations.DestructiveHint {
+				errs = append(errs, fmt.Sprintf("%q has readOnlyHint=true but destructiveHint=true", t.Name))
+			}
+		default:
+			if t.Annotations.DestructiveHint == nil {
+				errs = append(errs, fmt.Sprintf("%q is non-read-only and must set destructiveHint", t.Name))
 			}
 		}
 	}
