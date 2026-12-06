@@ -279,16 +279,8 @@ func checkM3QuadrantTemplates(docsPages []docgrader.Document) (bool, string) {
 }
 
 func checkM4PreActionWarning(allDocs []docgrader.Document) (bool, string) {
-	for _, d := range allDocs {
-		if strings.Contains(d.Raw, "meridian state reset") {
-			res := docgrader.CheckPreActionWarning(d, `meridian\s+state\s+reset\s+--yes`)
-			if res.Passed {
-				return true, ""
-			}
-			return false, res.Summary()
-		}
-	}
-	return false, "no documentation page covers `meridian state reset --yes`"
+	res := docgrader.CheckPreActionWarningInDocs(allDocs, `meridian\s+state\s+reset\s+--yes`)
+	return res.Passed, res.Summary()
 }
 
 func checkM5BannedWords(allDocs []docgrader.Document) (bool, string) {

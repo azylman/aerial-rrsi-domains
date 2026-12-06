@@ -59,6 +59,21 @@ func TestCheckHeadingHierarchy(t *testing.T) {
 		assert.True(t, res.Passed, res.Summary())
 	})
 
+	t.Run("allows capitalization after colon or numbered prefix", func(t *testing.T) {
+		t.Parallel()
+		doc := docgrader.ParseMarkdown("doc.md", "# Quill setup guide\n\n## Step 1: Build the Quill binary\n\n### 1. Build the binary\n\n### 2.1. Verify the output\n")
+		res := docgrader.CheckHeadingHierarchy(doc)
+		assert.True(t, res.Passed, res.Summary())
+	})
+
+	t.Run("flags true Title Case headings", func(t *testing.T) {
+		t.Parallel()
+		doc := docgrader.ParseMarkdown("doc.md", "# Quill Webhook Relay\n\n## Quick Start\n\n## Architecture Overview\n\n## Step 1: Build The Binary\n")
+		res := docgrader.CheckHeadingHierarchy(doc)
+		assert.False(t, res.Passed)
+		assert.Len(t, res.Violations, 4)
+	})
+
 	t.Run("fails skipped level and multiple H1s and Title Case", func(t *testing.T) {
 		t.Parallel()
 		doc := docgrader.ParseMarkdown("doc.md", "# First title\n\n### Skipped Level\n\n# Second H1\n")
@@ -145,6 +160,30 @@ func TestCheckPreActionWarning(t *testing.T) {
 		t.Parallel()
 		md := "# Reset\n\n```sh\nquill purge --force\n```\n\n> [!WARNING]\n> This deleted everything.\n"
 		res := docgrader.CheckPreActionWarning(docgrader.ParseMarkdown("reset.md", md), `quill purge --force`)
+		assert.False(t, res.Passed)
+	})
+
+	t.Run("ignores incidental prose mentions when procedural occurrence has warning", func(t *testing.T) {
+		t.Parallel()
+		readme := docgrader.ParseMarkdown("README.md", "# Quill\n\nSee the [reset guide](reset.md) before running `quill purge --force`.\n")
+		arch := docgrader.ParseMarkdown("architecture.md", "# Architecture\n\nThe `quill purge --force` command truncates the WAL.\n")
+		reset := docgrader.ParseMarkdown("reset.md", "# Reset\n\n> [!WARNING]\n> Purging deletes all indexed records permanently.\n\n```sh\nquill purge --force\n```\n")
+		res := docgrader.CheckPreActionWarningInDocs([]docgrader.Document{readme, arch, reset}, `quill\s+purge\s+--force`)
+		assert.True(t, res.Passed, res.Summary())
+	})
+
+	t.Run("fails when ordered procedural step lacks preceding warning", func(t *testing.T) {
+		t.Parallel()
+		readme := docgrader.ParseMarkdown("README.md", "# Quill\n\n1. Run `quill purge --force` to reset.\n")
+		reset := docgrader.ParseMarkdown("reset.md", "# Reset\n\n> [!WARNING]\n> Destructive.\n\n```sh\nquill purge --force\n```\n")
+		res := docgrader.CheckPreActionWarningInDocs([]docgrader.Document{readme, reset}, `quill\s+purge\s+--force`)
+		assert.False(t, res.Passed)
+	})
+
+	t.Run("fails when only incidental prose mentions exist with no procedural occurrence", func(t *testing.T) {
+		t.Parallel()
+		readme := docgrader.ParseMarkdown("README.md", "# Quill\n\nMentions `quill purge --force` in prose only.\n")
+		res := docgrader.CheckPreActionWarningInDocs([]docgrader.Document{readme}, `quill\s+purge\s+--force`)
 		assert.False(t, res.Passed)
 	})
 }
@@ -260,4 +299,36 @@ button:focus {
 	res := docgrader.CheckCSSFocusAndContrast(badCSS)
 	assert.False(t, res.Passed)
 	assert.GreaterOrEqual(t, len(res.Violations), 2)
+
+	semanticPairedCSS := `
+:root {
+  --bg: #ffffff;
+  --text: #0f172a;
+  --warning-bg: #fef9c3;
+  --warning-text: #713f12;
+  --skip-bg: #1d4ed8;
+  --skip-text: #ffffff;
+  --diagram-bg: #f1f5f9;
+  --diagram-text: #1e293b;
+}
+a:focus-visible {
+  outline: 2px solid #1d4ed8;
+}
+`
+	assert.True(t, docgrader.CheckCSSFocusAndContrast(semanticPairedCSS).Passed)
+
+	badSemanticPairCSS := `
+:root {
+  --bg: #ffffff;
+  --text: #0f172a;
+  --warning-bg: #fef9c3;
+  --warning-text: #eab308;
+}
+a:focus-visible {
+  outline: 2px solid #1d4ed8;
+}
+`
+	badSemanticRes := docgrader.CheckCSSFocusAndContrast(badSemanticPairCSS)
+	assert.False(t, badSemanticRes.Passed)
+	assert.Len(t, badSemanticRes.Violations, 1)
 }
