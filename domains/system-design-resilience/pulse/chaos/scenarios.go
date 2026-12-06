@@ -414,10 +414,6 @@ func (sr *suiteRunner) startReplicaWithRestatePort(ctx context.Context, restateP
 }
 
 func (sr *suiteRunner) startReplicaWithConfig(ctx context.Context, restatePort int, advertiseURL, restateIngress, restateAdmin string) (*runningReplica, error) {
-	httpPort, err := AllocatePort(ctx)
-	if err != nil {
-		return nil, err
-	}
 	if restateIngress == "" {
 		restateIngress = sr.cfg.RestateIngressURL
 	}
@@ -428,20 +424,35 @@ func (sr *suiteRunner) startReplicaWithConfig(ctx context.Context, restatePort i
 	if len(sr.binPaths) > 0 {
 		primaryBin = sr.binPaths[0]
 	}
-	handle, err := sr.ctrl.Start(ctx, ReplicaConfig{
-		BinaryPath:          primaryBin,
-		BinaryPaths:         sr.binPaths,
-		WorkDir:             sr.cfg.WorkspaceDir,
-		HTTPPort:            httpPort,
-		RestatePort:         restatePort,
-		DatabaseURL:         sr.cfg.DatabaseURL,
-		NATSURL:             sr.cfg.NATSURL,
-		RestateIngressURL:   restateIngress,
-		RestateAdminURL:     restateAdmin,
-		RestateAdvertiseURL: advertiseURL,
-	})
-	if err != nil {
-		return nil, err
+
+	var (
+		httpPort int
+		handle   ProcessHandle
+		err      error
+	)
+	for attempt := range 5 {
+		httpPort, err = AllocatePort(ctx)
+		if err != nil {
+			return nil, err
+		}
+		handle, err = sr.ctrl.Start(ctx, ReplicaConfig{
+			BinaryPath:          primaryBin,
+			BinaryPaths:         sr.binPaths,
+			WorkDir:             sr.cfg.WorkspaceDir,
+			HTTPPort:            httpPort,
+			RestatePort:         restatePort,
+			DatabaseURL:         sr.cfg.DatabaseURL,
+			NATSURL:             sr.cfg.NATSURL,
+			RestateIngressURL:   restateIngress,
+			RestateAdminURL:     restateAdmin,
+			RestateAdvertiseURL: advertiseURL,
+		})
+		if err == nil {
+			break
+		}
+		if !strings.Contains(err.Error(), "address already in use") || attempt == 4 {
+			return nil, err
+		}
 	}
 	baseURL := "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(httpPort))
 	if err := sr.ctrl.WaitHealthy(ctx, baseURL+"/healthz"); err != nil {
