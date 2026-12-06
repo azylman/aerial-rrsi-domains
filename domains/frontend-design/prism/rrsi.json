@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "skill": "frontend-design",
+  "spec": "requirements.md",
+  "prompt_file": "prompt.md",
+  "seed_dir": "seed",
+  "verifier": "prism-grader",
+  "critic_denylist": [
+    "prism",
+    "prism-grader",
+    "spec-prism",
+    "/api/metrics",
+    "/api/events",
+    "P1",
+    "P2",
+    "P3",
+    "P4",
+    "P5",
+    "P6",
+    "P7",
+    "P8",
+    "P9",
+    "P10"
+  ],
+  "split": "id"
+}

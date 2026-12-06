@@ -19,6 +19,10 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - name: Install PostgreSQL for pgtest
         run: |
           sudo apt-get update
@@ -31,7 +35,7 @@ jobs:
 
           root = pathlib.Path("domains")
           manifests = sorted(root.glob("*/*/rrsi.json"))
-          assert len(manifests) == 9, f"expected 9 manifests, found {len(manifests)}"
+          assert len(manifests) == 10, f"expected 10 manifests, found {len(manifests)}"
           verifier_re = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
           for mpath in manifests:
               data = json.loads(mpath.read_text())
@@ -56,6 +60,9 @@ jobs:
         run: |
           PKGS=$(go list ./pkg/... ./domains/... | grep -v '/seed/' | grep -v '/seed$')
           go test -race $PKGS
+
+      - name: Run frontend grader Node tests
+        run: node --test pkg/frontendgrader/*.test.mjs
 
   publish-image:
     needs: test
@@ -92,6 +99,10 @@ jobs:
           - image: rrsi-domain-system-design-resilience-sieve
             domain_dir: domains/system-design-resilience/sieve
             verifier_pkg: cmd/sieve-chaos
+          - image: rrsi-domain-frontend-design-prism
+            domain_dir: domains/frontend-design/prism
+            dockerfile: Dockerfile.frontend
+            verifier_entry: domains/frontend-design/prism/grader/verify.mjs
     steps:
       - uses: actions/checkout@v4
 
@@ -110,10 +121,12 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: .
+          file: ${{ matrix.dockerfile || 'Dockerfile' }}
           push: true
           build-args: |
             DOMAIN_DIR=${{ matrix.domain_dir }}
             VERIFIER_PKG=${{ matrix.verifier_pkg }}
+            VERIFIER_ENTRY=${{ matrix.verifier_entry }}
           tags: |
             ghcr.io/azylman/${{ matrix.image }}:latest
             ghcr.io/azylman/${{ matrix.image }}:sha-${{ steps.vars.outputs.short_sha }}
