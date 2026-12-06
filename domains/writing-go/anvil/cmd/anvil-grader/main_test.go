@@ -10,7 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/azylman/aerial-rrsi-domains/domains/aerial-go/anvil/grader"
+	"github.com/azylman/aerial-rrsi-domains/domains/writing-go/anvil/grader"
 )
 
 func TestRunCLI(t *testing.T) {

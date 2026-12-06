@@ -25,7 +25,7 @@ import (
 
 const (
 	// SpecID is the canonical Bellows identifier emitted in SuiteReport.
-	SpecID = "aerial-go-bellows"
+	SpecID = "writing-go-bellows"
 
 	defaultStartupTimeout = 15 * time.Second
 	defaultTotalCovFloor  = 93.0
