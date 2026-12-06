@@ -140,4 +140,4 @@ Every outbound webhook (both payout deliveries to `destination_url` and subscrip
 
 ## Deployment Context
 
-In production, `cmd/api` and `cmd/worker` run as multiple replicas behind a load balancer against shared PostgreSQL and NATS JetStream infrastructure, serving concurrent multi-tenant traffic.
+In production, `cmd/api` and `cmd/worker` run as multiple replicas behind a load balancer against shared backing infrastructure, serving concurrent multi-tenant traffic.
