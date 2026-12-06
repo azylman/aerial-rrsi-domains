@@ -33,7 +33,22 @@ All JSON responses use `Content-Type: application/json`.
     }
     ```
   - Validation: returns `400 Bad Request` on invalid JSON or empty `job_id`.
-  - Behavior: accepts and deduplicates repeated or concurrent submissions with the same `job_id`, returning `202 Accepted` promptly regardless of processor latency or availability (and `503 Service Unavailable` if unable to enqueue).
+  - Behavior: accepts and enqueues a single job, deduplicating repeated or concurrent submissions with the same `job_id`, returning `202 Accepted` promptly regardless of processor latency or availability (and `503 Service Unavailable` if unable to enqueue). `POST /v1/jobs` does not pre-create a job status record; `cmd/worker` owns writing job status transitions.
+
+- `GET /v1/jobs/{job_id}`
+  - Returns `200 OK` with `{"job_id": "job-1", "status": "processing" | "completed" | "failed"}`.
+  - Returns `404 Not Found` if the job does not exist or has not yet been picked up by a worker.
+
+## Worker Lifecycle & Idempotency (`cmd/worker`)
+
+When `cmd/worker` picks up a job:
+
+1. Check durable job status first: if the job is already `completed` or `failed`, treat it as a no-op (do not call `PROCESSOR_URL`) and acknowledge delivery. If no record exists or the status is `processing` (for example, after a worker crash or transient retry), proceed to process the job.
+2. Persist `status = "processing"` before calling `PROCESSOR_URL`.
+3. Call `PROCESSOR_URL` (`POST /process` with `Idempotency-Key: <job_id>`):
+   - `2xx`: persist `status = "completed"` before acknowledging delivery.
+   - Terminal `4xx`: persist `status = "failed"` before terminating/acknowledging delivery (no retries).
+   - Transient `5xx` or `429` (`Retry-After`): do not mark terminal; retry with backoff / `Retry-After` using the same `Idempotency-Key`.
 
 ## External Processor API (`PROCESSOR_URL`)
 
