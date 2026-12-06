@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "skill": "technical-writing",
+  "spec": "requirements.md",
+  "prompt_file": "prompt.md",
+  "seed_dir": "seed",
+  "verifier": "folio-grader",
+  "critic_denylist": [
+    "folio",
+    "folio-grader",
+    "folio flush",
+    "key-value cache"
+  ],
+  "split": "id"
+}
