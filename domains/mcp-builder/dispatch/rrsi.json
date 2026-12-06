@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "skill": "mcp-builder",
+  "spec": "requirements.md",
+  "prompt_file": "prompt.md",
+  "verifier": "dispatch-grader",
+  "critic_denylist": [
+    "dispatch",
+    "dispatch-grader",
+    "dispatch_list_vehicles",
+    "120 seeded vehicles"
+  ],
+  "split": "ood"
+}
