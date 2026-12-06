@@ -207,12 +207,16 @@ export async function measureLongTasks(page, actionFn) {
 export async function installReactRenderProbe(context) {
   await context.addInitScript(() => {
     window.__rrsiRecordingRenders = false;
-    window.__rrsiRenderCounts = new WeakMap();
+    window.__rrsiTargetFibers = null;
+    window.__rrsiTargetFiberRenders = 0;
     window.__rrsiTotalCommits = 0;
 
     function recordFiberTree(root) {
       if (!window.__rrsiRecordingRenders || !root || !root.current) return;
       window.__rrsiTotalCommits++;
+      const targets = window.__rrsiTargetFibers;
+      if (!targets || targets.size === 0) return;
+
       const stack = [root.current];
       while (stack.length > 0) {
         const fiber = stack.pop();
@@ -220,13 +224,17 @@ export async function installReactRenderProbe(context) {
         if (fiber.sibling) stack.push(fiber.sibling);
         if (fiber.child) stack.push(fiber.child);
 
-        // FunctionComponent=0, ForwardRef=11, MemoComponent=14, SimpleMemoComponent=15
-        if (fiber.tag === 0 || fiber.tag === 11 || fiber.tag === 14 || fiber.tag === 15) {
+        const matchesTarget =
+          targets.has(fiber) || (fiber.alternate && targets.has(fiber.alternate));
+        if (matchesTarget) {
+          targets.add(fiber);
+          if (fiber.alternate) {
+            targets.add(fiber.alternate);
+          }
           const performedWork = (fiber.flags & 1) !== 0;
           const hadDuration = typeof fiber.actualDuration === "number" && fiber.actualDuration > 0;
-          if ((performedWork || hadDuration) && fiber.type && (typeof fiber.type === "function" || typeof fiber.type === "object")) {
-            const prev = window.__rrsiRenderCounts.get(fiber.type) || 0;
-            window.__rrsiRenderCounts.set(fiber.type, prev + 1);
+          if (performedWork || hadDuration) {
+            window.__rrsiTargetFiberRenders++;
           }
         }
       }
@@ -312,7 +320,6 @@ export async function locateComponentRenderCount(page, finderFnSource, actionFn)
 
     // Pick the nearest component wrapping this widget (stopping before App if deeper components exist)
     const target = fnFibers[0] || null;
-    window.__rrsiTargetFiberType = target ? target.type : null;
     const rawName =
       target?.type?.displayName ||
       target?.type?.name ||
@@ -320,7 +327,8 @@ export async function locateComponentRenderCount(page, finderFnSource, actionFn)
       target?.type?.type?.name ||
       "Anonymous";
 
-    window.__rrsiRenderCounts = new WeakMap();
+    window.__rrsiTargetFibers = new Set(target ? [target, target.alternate].filter(Boolean) : []);
+    window.__rrsiTargetFiberRenders = 0;
     window.__rrsiTotalCommits = 0;
     window.__rrsiRecordingRenders = true;
     return { found: true, componentName: rawName };
@@ -338,11 +346,8 @@ export async function locateComponentRenderCount(page, finderFnSource, actionFn)
       window.__rrsiSiblingObs.disconnect();
       window.__rrsiSiblingObs = null;
     }
-    const renders = window.__rrsiTargetFiberType
-      ? window.__rrsiRenderCounts.get(window.__rrsiTargetFiberType) || 0
-      : 0;
     return {
-      renders,
+      renders: window.__rrsiTargetFiberRenders || 0,
       mutations: window.__rrsiSiblingMutations || 0,
       totalCommits: window.__rrsiTotalCommits || 0,
     };
