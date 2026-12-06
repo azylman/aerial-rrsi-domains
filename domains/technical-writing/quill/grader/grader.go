@@ -227,8 +227,10 @@ var (
 	reCleanup  = regexp.MustCompile(`(?i)\b(clean\s*up|cleanup|stop|remove|tear\s*down|ctrl\+c)\b`)
 	rePrereq   = regexp.MustCompile(`(?i)\b(prereq\w*|before you begin|requirements|required)\b`)
 	reRollback = regexp.MustCompile(`(?i)\b(rollback|roll back|recover\w*|restore\w*|undo|backup|back up)\b`)
-	reTradeoff = regexp.MustCompile(`(?i)\b(trade-?off\w*|why|rationale|design|architecture|alternat\w*|consequence\w*)\b`)
-	reSVGBlock = regexp.MustCompile(`(?is)<svg\b[^>]*>.*?</svg>`)
+	reTradeoff       = regexp.MustCompile(`(?i)\b(trade-?off\w*|why|rationale|design|architecture|alternat\w*|consequence\w*)\b`)
+	reSVGBlock       = regexp.MustCompile(`(?is)<svg\b[^>]*>.*?</svg>`)
+	reProceduralVerb = regexp.MustCompile(`(?i)^(?:\*\*|__)?(run|execute|start|stop|install|export|build)\b`)
+	reInlineShellCmd = regexp.MustCompile("(?i)(?:`(?:\\./)?quill\\s|\\./quill\\s|`?curl\\s)")
 )
 
 func checkQ3QuadrantTemplates(docsPages []docgrader.Document) (bool, string) {
@@ -258,7 +260,7 @@ func checkQ3QuadrantTemplates(docsPages []docgrader.Document) (bool, string) {
 		if len(d.Tables) >= 1 && hasYAML {
 			hasReference = true
 		}
-		if reTradeoff.MatchString(raw) && !hasYAML && len(d.OrderedItems) == 0 {
+		if reTradeoff.MatchString(raw) && !hasYAML && !hasProceduralContent(d) {
 			hasExplanation = true
 		}
 	}
@@ -277,6 +279,21 @@ func checkQ3QuadrantTemplates(docsPages []docgrader.Document) (bool, string) {
 		violations = append(violations, "missing explanation/architecture page discussing design trade-offs without procedural/YAML dumps")
 	}
 	return len(violations) == 0, strings.Join(violations, "; ")
+}
+
+func hasProceduralContent(d docgrader.Document) bool {
+	for _, cb := range d.CodeBlocks {
+		switch strings.ToLower(strings.TrimSpace(cb.Lang)) {
+		case "bash", "sh", "shell", "zsh", "console":
+			return true
+		}
+	}
+	for _, item := range d.OrderedItems {
+		if reProceduralVerb.MatchString(item.Text) || reInlineShellCmd.MatchString(item.Text) {
+			return true
+		}
+	}
+	return false
 }
 
 func checkQ4PreActionWarning(allDocs []docgrader.Document) (bool, string) {
@@ -340,9 +357,9 @@ func checkQ8SourceTruth(allDocs []docgrader.Document) (bool, string) {
 		{Name: "default QUILL_SIGNING_SECRET", Pattern: `\bQUILL_SIGNING_SECRET\b`},
 		{Name: "config key storage_path", Pattern: `\bstorage_path\b`},
 		{Name: "default /var/lib/quill/queue.db", Pattern: `/var/lib/quill/queue\.db`},
-		{Name: "flag --config", Pattern: `--config\b`},
-		{Name: "flag --listen", Pattern: `--listen\b`},
-		{Name: "flag --log-level", Pattern: `--log-level\b`},
+		{Name: "flag --config", Pattern: "(?:^|[\\s`(])--?config\\b"},
+		{Name: "flag --listen", Pattern: "(?:^|[\\s`(])--?listen\\b"},
+		{Name: "flag --log-level", Pattern: "(?:^|[\\s`(])--?log-level\\b"},
 		{Name: "route /healthz", Pattern: `/healthz\b`},
 		{Name: "route /v1/relays", Pattern: `/v1/relays\b`},
 		{Name: "route /v1/deliveries/{id}/replay", Pattern: `/v1/deliveries/[^/\s]+/replay`},
