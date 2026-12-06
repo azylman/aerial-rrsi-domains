@@ -1,0 +1,21 @@
+:root {
+  --bg-canvas: #ffffff;
+  --text-primary: #94a3b8;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg-canvas: #0f172a;
+    --text-primary: #475569;
+  }
+}
+
+*:focus {
+  outline: none;
+}
+
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: system-ui, sans-serif;
+}

@@ -35,7 +35,7 @@ jobs:
 
           root = pathlib.Path("domains")
           manifests = sorted(root.glob("*/*/rrsi.json"))
-          assert len(manifests) == 15, f"expected 15 manifests, found {len(manifests)}"
+          assert len(manifests) == 18, f"expected 18 manifests, found {len(manifests)}"
           verifier_re = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
           for mpath in manifests:
               data = json.loads(mpath.read_text())
@@ -120,6 +120,15 @@ jobs:
           - image: rrsi-domain-mcp-builder-dispatch
             domain_dir: domains/mcp-builder/dispatch
             verifier_pkg: cmd/dispatch-grader
+          - image: rrsi-domain-technical-writing-quill
+            domain_dir: domains/technical-writing/quill
+            verifier_pkg: cmd/quill-grader
+          - image: rrsi-domain-technical-writing-folio
+            domain_dir: domains/technical-writing/folio
+            verifier_pkg: cmd/folio-grader
+          - image: rrsi-domain-technical-writing-meridian
+            domain_dir: domains/technical-writing/meridian
+            verifier_pkg: cmd/meridian-grader
     steps:
       - uses: actions/checkout@v4
 
