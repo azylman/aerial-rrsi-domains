@@ -194,13 +194,13 @@ async function main() {
       if (!fs.existsSync(path.join(distDir, "index.html"))) {
         throw new Error("dist/index.html missing after npm run build");
       }
+      buildSucceeded = true;
       const rc = checkReactCompilerConfig(workspace);
       if (!rc.configured) {
         throw new Error(
           `babel-plugin-react-compiler not configured in ${rc.file || "vite.config.*"}`
         );
       }
-      buildSucceeded = true;
       return `tsc + vite build passed; react-compiler configured in ${rc.file}`;
     })
   );
