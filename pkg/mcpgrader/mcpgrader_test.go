@@ -281,6 +281,145 @@ func TestEvaluators_FailureCases(t *testing.T) {
 	})
 }
 
+func TestCheckToolAnnotations(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		tool    Tool
+		wantErr bool
+	}{
+		{
+			name: "read_only_omitted_destructive_hint_passes",
+			tool: Tool{
+				Name: "demo_get_item",
+				Annotations: &ToolAnnotations{
+					ReadOnlyHint:   boolPtr(true),
+					IdempotentHint: boolPtr(true),
+				},
+			},
+			wantErr: false,
+		},
+		{
+			name: "read_only_false_destructive_hint_passes",
+			tool: Tool{
+				Name: "demo_list_items",
+				Annotations: &ToolAnnotations{
+					ReadOnlyHint:    boolPtr(true),
+					DestructiveHint: boolPtr(false),
+					IdempotentHint:  boolPtr(true),
+				},
+			},
+			wantErr: false,
+		},
+		{
+			name: "read_only_true_destructive_hint_fails",
+			tool: Tool{
+				Name: "demo_get_item",
+				Annotations: &ToolAnnotations{
+					ReadOnlyHint:    boolPtr(true),
+					DestructiveHint: boolPtr(true),
+					IdempotentHint:  boolPtr(true),
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "read_action_with_readonly_false_fails",
+			tool: Tool{
+				Name: "demo_get_item",
+				Annotations: &ToolAnnotations{
+					ReadOnlyHint:   boolPtr(false),
+					IdempotentHint: boolPtr(true),
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "unknown_action_read_only_omitted_destructive_hint_passes",
+			tool: Tool{
+				Name: "demo_preview_item",
+				Annotations: &ToolAnnotations{
+					ReadOnlyHint:   boolPtr(true),
+					IdempotentHint: boolPtr(true),
+				},
+			},
+			wantErr: false,
+		},
+		{
+			name: "unknown_action_read_only_true_destructive_hint_fails",
+			tool: Tool{
+				Name: "demo_preview_item",
+				Annotations: &ToolAnnotations{
+					ReadOnlyHint:    boolPtr(true),
+					DestructiveHint: boolPtr(true),
+					IdempotentHint:  boolPtr(true),
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "mutating_omitted_destructive_hint_fails",
+			tool: Tool{
+				Name: "demo_create_item",
+				Annotations: &ToolAnnotations{
+					ReadOnlyHint:   boolPtr(false),
+					IdempotentHint: boolPtr(false),
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "mutating_explicit_destructive_false_passes",
+			tool: Tool{
+				Name: "demo_create_item",
+				Annotations: &ToolAnnotations{
+					ReadOnlyHint:    boolPtr(false),
+					DestructiveHint: boolPtr(false),
+					IdempotentHint:  boolPtr(false),
+				},
+			},
+			wantErr: false,
+		},
+		{
+			name: "destructive_omitted_destructive_hint_fails",
+			tool: Tool{
+				Name: "demo_delete_item",
+				Annotations: &ToolAnnotations{
+					ReadOnlyHint:   boolPtr(false),
+					IdempotentHint: boolPtr(true),
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "destructive_explicit_destructive_true_passes",
+			tool: Tool{
+				Name: "demo_delete_item",
+				Annotations: &ToolAnnotations{
+					ReadOnlyHint:    boolPtr(false),
+					DestructiveHint: boolPtr(true),
+					IdempotentHint:  boolPtr(true),
+				},
+			},
+			wantErr: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := CheckToolAnnotations([]Tool{tc.tool})
+			if tc.wantErr && err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("expected no error for %s, got: %v", tc.name, err)
+			}
+		})
+	}
+}
+
 func TestCheckNoMapAnyToolHandlers(t *testing.T) {
 	t.Parallel()
 
