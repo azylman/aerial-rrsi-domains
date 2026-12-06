@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -189,6 +190,7 @@ func (s *fakeSieveSystem) StartWorker(ctx context.Context, _ SuiteConfig, _, pro
 					defer func() { <-sem }()
 					s.processJob(wCtx, processorURL, j)
 				})
+				runtime.Gosched()
 			}
 		}
 	})
@@ -298,7 +300,7 @@ func testDeps(ops RuntimeOps) *suiteDeps {
 		settleWait:          20 * time.Millisecond,
 		backpressureLatency: 10 * time.Millisecond,
 		retryAfterTolerance: 300 * time.Millisecond,
-		w3JobCount:          20,
+		w3JobCount:          40,
 		w4JobCount:          12,
 	}
 }
@@ -889,7 +891,7 @@ func TestScenarios_InvariantViolations(t *testing.T) {
 	// W3 unbalanced workers.
 	procSrv.Reset()
 	procSrv.mu.Lock()
-	for i := 1; i <= 20; i++ {
+	for i := 1; i <= deps.w3JobCount; i++ {
 		procSrv.calls = append(procSrv.calls, ProcessorCall{
 			WorkerID:   worker1ID,
 			JobID:      "w3-job-" + strconv.Itoa(i),
