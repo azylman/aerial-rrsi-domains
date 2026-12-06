@@ -73,3 +73,42 @@ export const Bad = forwardRef((props, ref) => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("checkStoreCascadeRisk catches assigned store calls and non-theme Context while allowing selectors and ThemeContext", () => {
+  const dir = makeWorkspace({
+    "src/Good.tsx": `import { createContext, useContext } from "react";
+const ThemeContext = createContext("dark");
+export function Good() {
+  const theme = useContext(ThemeContext);
+  const cpu = useMetricsStore((s) => s.cpu);
+  return <div>{theme}{cpu}</div>;
+}`,
+    "src/BadStoreAssign.tsx": `export function BadStoreAssign() {
+  const store = useMetricsStore();
+  return <div>{store.cpu}</div>;
+}`,
+    "src/BadContext.tsx": `import { createContext, useContext } from "react";
+const TelemetryContext = createContext(null);
+export function BadContext() {
+  const data = useContext(TelemetryContext);
+  return <div>{String(data)}</div>;
+}`,
+  });
+
+  try {
+    const findings = checkStoreCascadeRisk(dir);
+    const files = findings.map((f) => f.file);
+    assert.ok(!files.includes("src/Good.tsx"), `unexpected finding on Good.tsx: ${JSON.stringify(findings)}`);
+    assert.ok(files.includes("src/BadStoreAssign.tsx"), "expected BadStoreAssign.tsx to be flagged");
+    assert.ok(
+      findings.some((f) => f.file === "src/BadContext.tsx" && f.detail.includes("createContext")),
+      "expected createContext(TelemetryContext) to be flagged"
+    );
+    assert.ok(
+      findings.some((f) => f.file === "src/BadContext.tsx" && f.detail.includes("useContext")),
+      "expected useContext(TelemetryContext) to be flagged"
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

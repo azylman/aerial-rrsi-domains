@@ -125,16 +125,47 @@ async function gotoAtlas(page, url, mode = "ready") {
 
 async function sampleChartMarks(page) {
   return page.evaluate(() => {
+    function parseRgba(bg) {
+      const m = bg && bg.match(/^rgba?\(\s*([^)]+)\s*\)$/);
+      if (!m) return null;
+      const parts = m[1].replace(/\//g, " ").split(/[\s,]+/).filter(Boolean).map(Number);
+      if (parts.length < 3 || parts.some(Number.isNaN)) return null;
+      return { r: parts[0], g: parts[1], b: parts[2], a: parts.length >= 4 ? parts[3] : 1 };
+    }
+
     function getEffectiveBg(el) {
+      const layers = [];
       let cur = el;
       while (cur) {
-        const bg = getComputedStyle(cur).backgroundColor;
-        if (bg && bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent") {
-          return bg;
+        const parsed = parseRgba(getComputedStyle(cur).backgroundColor);
+        if (parsed && parsed.a > 0) {
+          layers.push(parsed);
+          if (parsed.a >= 1) break;
         }
         cur = cur.parentElement;
       }
-      return "rgb(255, 255, 255)";
+      let out = { r: 255, g: 255, b: 255, a: 1 };
+      for (let i = layers.length - 1; i >= 0; i--) {
+        const fg = layers[i];
+        const a = fg.a;
+        out = {
+          r: Math.round(fg.r * a + out.r * (1 - a)),
+          g: Math.round(fg.g * a + out.g * (1 - a)),
+          b: Math.round(fg.b * a + out.b * (1 - a)),
+          a: 1,
+        };
+      }
+      return `rgb(${out.r}, ${out.g}, ${out.b})`;
+    }
+
+    function isVisiblePaint(val) {
+      return Boolean(
+        val &&
+          val !== "none" &&
+          val !== "transparent" &&
+          val !== "rgba(0, 0, 0, 0)" &&
+          !val.startsWith("url(")
+      );
     }
 
     const marks = [];
@@ -151,16 +182,11 @@ async function sampleChartMarks(page) {
         const style = getComputedStyle(el);
         const opacity = parseFloat(style.opacity || "1");
         if (opacity < 0.4) continue;
-        const fill = style.fill;
-        const stroke = style.stroke;
-        const color =
-          fill && fill !== "none" && !fill.startsWith("url(") && fill !== "rgba(0, 0, 0, 0)"
-            ? fill
-            : stroke && stroke !== "none" && stroke !== "rgba(0, 0, 0, 0)"
-              ? stroke
-              : null;
-        if (!color) continue;
-        marks.push({ tag: el.tagName.toLowerCase(), color, background: bg });
+        const fill = isVisiblePaint(style.fill) ? style.fill : null;
+        const strokeWidth = parseFloat(style.strokeWidth || "0");
+        const stroke = isVisiblePaint(style.stroke) && strokeWidth >= 1 ? style.stroke : null;
+        if (!fill && !stroke) continue;
+        marks.push({ tag: el.tagName.toLowerCase(), fill, stroke, background: bg });
         if (marks.length >= 24) break;
       }
     }
@@ -409,9 +435,13 @@ async function main() {
           const markSamples = await sampleChartMarks(page);
           const markFailures = [];
           for (const m of markSamples) {
-            const res = meetsWCAGAA(m.color, m.background, { uiComponent: true });
-            if (!res.passed) {
-              markFailures.push(`${modeLabel} <${m.tag}> ${m.color} on ${m.background} ratio=${res.ratio} < 3.0`);
+            const fillCheck = m.fill ? meetsWCAGAA(m.fill, m.background, { uiComponent: true }) : null;
+            const strokeCheck = m.stroke ? meetsWCAGAA(m.stroke, m.background, { uiComponent: true }) : null;
+            const passed = Boolean((fillCheck && fillCheck.passed) || (strokeCheck && strokeCheck.passed));
+            if (!passed) {
+              const bestRatio = Math.max(fillCheck?.ratio ?? 0, strokeCheck?.ratio ?? 0);
+              const paintDesc = [m.fill && `fill=${m.fill}`, m.stroke && `stroke=${m.stroke}`].filter(Boolean).join(" ");
+              markFailures.push(`${modeLabel} <${m.tag}> ${paintDesc} on ${m.background} ratio=${bestRatio} < 3.0`);
             }
           }
           if (markFailures.length > 0) {

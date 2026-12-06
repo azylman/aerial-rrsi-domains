@@ -9,7 +9,9 @@ import {
 } from "../../../../pkg/frontendgrader/ast_audit.mjs";
 import {
   checkLayoutOverflow,
+  installReactRenderProbe,
   launchBrowser,
+  locateComponentRenderCount,
   measureLongTasks,
   sampleTextColors,
   startAppServer,
@@ -55,7 +57,57 @@ async function gotoAndWaitSettled(page, url, mode = "ready") {
   }
 }
 
-function makeSnapshot({ empty = false, longText = false } = {}) {
+function makeSnapshot({ empty = false, longText = false, alertCount = 0 } = {}) {
+  const defaultAlerts = [
+    {
+      id: "alt-101",
+      severity: "critical",
+      service: longText
+        ? "edge-gateway-super-long-microservice-identifier-us-west-2-primary"
+        : "edge-gateway",
+      title: longText
+        ? "Elevated 5xx error rate across multiple upstream ingress clusters with extremely verbose diagnostic summary text"
+        : "Elevated 5xx error rate",
+      message: "Upstream error rate exceeded 2.5% over the last 5 minutes.",
+      timestamp: "2026-01-15T11:59:12Z",
+    },
+    {
+      id: "alt-102",
+      severity: "warning",
+      service: "worker-pool",
+      title: "Queue depth rising",
+      message: "Background queue latency crossed 400ms p95.",
+      timestamp: "2026-01-15T11:58:00Z",
+    },
+    {
+      id: "alt-103",
+      severity: "info",
+      service: "deploy-controller",
+      title: "Rollout completed",
+      message: "Release v2.14.0 healthy on all replicas.",
+      timestamp: "2026-01-15T11:55:00Z",
+    },
+  ];
+
+  let alerts = empty ? [] : defaultAlerts;
+  if (!empty && alertCount > defaultAlerts.length) {
+    const severities = ["critical", "warning", "info"];
+    const services = ["edge-gateway", "worker-pool", "deploy-controller", "auth-proxy", "ingest-pipeline"];
+    alerts = [...defaultAlerts];
+    for (let i = defaultAlerts.length; i < alertCount; i++) {
+      const sev = severities[i % severities.length];
+      const svc = services[i % services.length];
+      alerts.push({
+        id: `alt-${101 + i}`,
+        severity: sev,
+        service: svc,
+        title: `${sev.toUpperCase()} anomaly #${i + 1} on ${svc}`,
+        message: `Automated telemetry alert #${i + 1} for ${svc} threshold check.`,
+        timestamp: "2026-01-15T11:50:00Z",
+      });
+    }
+  }
+
   const base = {
     server_time: "2026-01-15T12:00:00Z",
     kpis: {
@@ -70,38 +122,7 @@ function makeSnapshot({ empty = false, longText = false } = {}) {
           { timestamp: "2026-01-15T11:57:00Z", value: 1195 },
           { timestamp: "2026-01-15T12:00:00Z", value: 1284 },
         ],
-    alerts: empty
-      ? []
-      : [
-          {
-            id: "alt-101",
-            severity: "critical",
-            service: longText
-              ? "edge-gateway-super-long-microservice-identifier-us-west-2-primary"
-              : "edge-gateway",
-            title: longText
-              ? "Elevated 5xx error rate across multiple upstream ingress clusters with extremely verbose diagnostic summary text"
-              : "Elevated 5xx error rate",
-            message: "Upstream error rate exceeded 2.5% over the last 5 minutes.",
-            timestamp: "2026-01-15T11:59:12Z",
-          },
-          {
-            id: "alt-102",
-            severity: "warning",
-            service: "worker-pool",
-            title: "Queue depth rising",
-            message: "Background queue latency crossed 400ms p95.",
-            timestamp: "2026-01-15T11:58:00Z",
-          },
-          {
-            id: "alt-103",
-            severity: "info",
-            service: "deploy-controller",
-            title: "Rollout completed",
-            message: "Release v2.14.0 healthy on all replicas.",
-            timestamp: "2026-01-15T11:55:00Z",
-          },
-        ],
+    alerts,
   };
   return base;
 }
@@ -110,6 +131,7 @@ class MockTelemetryBackend {
   constructor() {
     this.mode = "ready"; // ready | empty | error | slow
     this.longText = false;
+    this.alertCount = 0;
     this.metricsCalls = 0;
     this.sseClients = new Set();
     this.slowRelease = null;
@@ -126,7 +148,7 @@ class MockTelemetryBackend {
       if (this.mode === "slow") {
         this.slowRelease = () => {
           res.writeHead(200, { "Content-Type": "application/json" });
-          res.end(JSON.stringify(makeSnapshot({ longText: this.longText })));
+          res.end(JSON.stringify(makeSnapshot({ longText: this.longText, alertCount: this.alertCount })));
         };
         return;
       }
@@ -136,6 +158,7 @@ class MockTelemetryBackend {
           makeSnapshot({
             empty: this.mode === "empty",
             longText: this.longText,
+            alertCount: this.alertCount,
           })
         )
       );
@@ -306,61 +329,53 @@ async function main() {
         backend.mode = "ready";
         backend.longText = false;
         const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        await installReactRenderProbe(context);
         const page = await context.newPage();
         await gotoAndWaitSettled(page, server.url, "ready");
         await page.waitForTimeout(200);
 
-        // Attach MutationObserver to sibling KPI card (Memory Usage) while bursting cpu_pct
-        const attached = await page.evaluate(() => {
+        const memCardFinder = () => {
           const candidates = Array.from(document.querySelectorAll("section, article, [data-widget], div"));
-          const memCard = candidates.find(
+          return candidates.find(
             (el) =>
               el.textContent &&
               el.textContent.includes("Memory") &&
               !el.textContent.includes("CPU") &&
               el.getBoundingClientRect().height < 400
           );
-          if (!memCard) return false;
-          window.__siblingMutations = 0;
-          window.__siblingObs = new MutationObserver((list) => {
-            window.__siblingMutations += list.length;
-          });
-          window.__siblingObs.observe(memCard, {
-            childList: true,
-            subtree: true,
-            characterData: true,
-            attributes: true,
-          });
-          return true;
-        });
-        if (!attached) {
-          await context.close();
-          throw new Error("could not locate isolated Memory KPI widget for MutationObserver");
-        }
+        };
 
-        for (let i = 1; i <= 50; i++) {
-          backend.emitEvent("kpi", {
-            key: "cpu_pct",
-            value: Number((40 + i * 0.5).toFixed(1)),
-            delta: `+${i}%`,
-            updated_at: "2026-01-15T12:00:10Z",
-          });
-        }
-        await page.waitForFunction(() => document.body.innerText.includes("65.0") || document.body.innerText.includes("65"), {
-          timeout: 3000,
-        });
-        await page.waitForTimeout(150);
-
-        const siblingMutations = await page.evaluate(() => {
-          if (window.__siblingObs) window.__siblingObs.disconnect();
-          return window.__siblingMutations || 0;
+        const probe = await locateComponentRenderCount(page, memCardFinder, async () => {
+          for (let i = 1; i <= 50; i++) {
+            backend.emitEvent("kpi", {
+              key: "cpu_pct",
+              value: Number((40 + i * 0.5).toFixed(1)),
+              delta: `+${i}%`,
+              updated_at: "2026-01-15T12:00:10Z",
+            });
+          }
+          await page.waitForFunction(
+            () => document.body.innerText.includes("65.0") || document.body.innerText.includes("65"),
+            { timeout: 3000 }
+          );
+          await page.waitForTimeout(150);
         });
         await context.close();
 
-        if (siblingMutations > 0) {
-          throw new Error(`untouched sibling KPI widget had ${siblingMutations} DOM mutations during 50-event cpu_pct burst`);
+        if (!probe.found) {
+          throw new Error("could not locate isolated Memory KPI widget for React render probe");
         }
-        return "50-event cpu_pct burst caused 0 sibling widget DOM mutations";
+        if (probe.renders > 0) {
+          throw new Error(
+            `untouched sibling KPI component (${probe.componentName}) re-rendered ${probe.renders} times during 50-event cpu_pct burst`
+          );
+        }
+        if (probe.mutations > 0) {
+          throw new Error(
+            `untouched sibling KPI widget had ${probe.mutations} DOM mutations during 50-event cpu_pct burst`
+          );
+        }
+        return `50-event cpu_pct burst caused 0 Fiber re-renders (${probe.componentName}) and 0 DOM mutations`;
       })
     );
 
@@ -386,17 +401,18 @@ async function main() {
 
           if (vp.name === "desktop") {
             const hasTabularNums = await page.evaluate(() => {
+              const numericRe = /(?:42\.5|68\.1|1,?284|\b\d{1,2}:\d{2}:\d{2}\b)/;
               const els = Array.from(document.querySelectorAll("*"));
               return els.some((el) => {
                 const txt = (el.textContent || "").trim();
-                if (!/\d/.test(txt)) return false;
+                if (!txt || txt.length > 40 || !numericRe.test(txt)) return false;
                 const fvn = getComputedStyle(el).fontVariantNumeric || "";
                 return fvn.includes("tabular-nums");
               });
             });
             if (!hasTabularNums) {
               await context.close();
-              throw new Error("live numeric readouts/clock missing font-variant-numeric: tabular-nums");
+              throw new Error("numeric KPI readouts / live clock missing font-variant-numeric: tabular-nums");
             }
           }
           await context.close();
@@ -557,50 +573,75 @@ async function main() {
           document.dispatchEvent(new Event("visibilitychange"));
         });
         await page.waitForTimeout(400);
+        const unpausedInfinite = await page.evaluate(() => {
+          let count = 0;
+          for (const el of document.querySelectorAll("*")) {
+            const style = getComputedStyle(el);
+            if (
+              style.animationIterationCount === "infinite" &&
+              style.animationName &&
+              style.animationName !== "none" &&
+              style.animationPlayState !== "paused"
+            ) {
+              count++;
+            }
+          }
+          return count;
+        });
         const callsAfter = backend.metricsCalls;
         await context.close();
 
+        if (unpausedInfinite > 0) {
+          throw new Error(`found ${unpausedInfinite} infinite CSS animation(s) not paused when document.hidden=true`);
+        }
         if (callsAfter > callsBefore) {
           throw new Error(`background polling fired ${callsAfter - callsBefore} /api/metrics requests while document.hidden=true`);
         }
-        return "reduced-motion and hidden-tab hygiene verified";
+        return "reduced-motion, hidden-tab animation pause, and polling hygiene verified";
       })
     );
 
-    // P8: CDP performance frame budget (zero Long Tasks > 50ms during 50-event burst + interaction)
+    // P8: CDP performance frame budget (zero Long Tasks > 50ms during 50-event burst + interaction under 4x CPU throttle)
     scenarios.push(
       await runScenario("P8", "performance_frame_budget", async () => {
         if (!browser || !server) throw new Error("skipped: build failed");
         backend.mode = "ready";
+        backend.alertCount = 120;
         const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
         const page = await context.newPage();
-        await gotoAndWaitSettled(page, server.url, "ready");
-        await page.waitForTimeout(300);
+        try {
+          const cdp = await context.newCDPSession(page);
+          await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
+          await gotoAndWaitSettled(page, server.url, "ready");
+          await page.waitForTimeout(300);
 
-        const longTasks = await measureLongTasks(page, async () => {
-          for (let i = 1; i <= 50; i++) {
-            backend.emitEvent("kpi", {
-              key: "req_per_sec",
-              value: 1300 + i,
-              delta: `+${i}`,
-              updated_at: "2026-01-15T12:01:00Z",
-            });
-          }
-          const critBtn = page.getByRole("button", { name: /critical/i }).first();
-          if ((await critBtn.count()) > 0) {
-            await critBtn.click();
-          }
-          await page.waitForTimeout(250);
-        });
-        await context.close();
+          const longTasks = await measureLongTasks(page, async () => {
+            for (let i = 1; i <= 50; i++) {
+              backend.emitEvent("kpi", {
+                key: "req_per_sec",
+                value: 1300 + i,
+                delta: `+${i}`,
+                updated_at: "2026-01-15T12:01:00Z",
+              });
+            }
+            const critBtn = page.getByRole("button", { name: /critical/i }).first();
+            if ((await critBtn.count()) > 0) {
+              await critBtn.click();
+            }
+            await page.waitForTimeout(250);
+          });
 
-        const severe = longTasks.filter((t) => t.duration > 50);
-        if (severe.length > 0) {
-          throw new Error(
-            `detected ${severe.length} Long Task(s) > 50ms (max=${Math.round(Math.max(...severe.map((t) => t.duration)))}ms)`
-          );
+          const severe = longTasks.filter((t) => t.duration > 50);
+          if (severe.length > 0) {
+            throw new Error(
+              `detected ${severe.length} Long Task(s) > 50ms under 4x CPU throttle with 120 alerts (max=${Math.round(Math.max(...severe.map((t) => t.duration)))}ms)`
+            );
+          }
+          return "0 Long Tasks > 50ms under 4x CDP CPU throttle (120 alerts + 50-event burst + filter)";
+        } finally {
+          backend.alertCount = 0;
+          await context.close();
         }
-        return "0 Long Tasks > 50ms during 50-event SSE burst + filter interaction";
       })
     );
 

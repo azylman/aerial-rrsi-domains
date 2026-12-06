@@ -9,7 +9,9 @@ import {
 } from "../../../../pkg/frontendgrader/ast_audit.mjs";
 import {
   checkLayoutOverflow,
+  installReactRenderProbe,
   launchBrowser,
+  locateComponentRenderCount,
   sampleTextColors,
   startAppServer,
 } from "../../../../pkg/frontendgrader/browser.mjs";
@@ -111,9 +113,32 @@ async function main() {
         if ((await playPauseBtn.count()) === 0) {
           throw new Error("missing Play/Pause <button>");
         }
+        const getPlayState = () =>
+          page.evaluate(() => {
+            const text = document.body.innerText;
+            const hasPlaying = /\bplaying\b/i.test(text);
+            const hasPaused = /\bpaused\b/i.test(text);
+            const btn = Array.from(document.querySelectorAll("button")).find((b) =>
+              /play|pause/i.test(b.textContent || b.getAttribute("aria-label") || "")
+            );
+            const btnLabel = btn ? (btn.textContent || btn.getAttribute("aria-label") || "").trim() : "";
+            const pressed = btn ? btn.getAttribute("aria-pressed") || "" : "";
+            return { hasPlaying, hasPaused, btnLabel, pressed };
+          });
+        const playBefore = await getPlayState();
         await playPauseBtn.click();
         await page.waitForTimeout(100);
+        const playMid = await getPlayState();
+        if (
+          playBefore.hasPlaying === playMid.hasPlaying &&
+          playBefore.hasPaused === playMid.hasPaused &&
+          playBefore.btnLabel === playMid.btnLabel &&
+          playBefore.pressed === playMid.pressed
+        ) {
+          throw new Error("Play/Pause click did not toggle Playing/Paused state");
+        }
         await playPauseBtn.click();
+        await page.waitForTimeout(100);
 
         const muteBtn = page.getByRole("button", { name: /mute|unmute/i }).first();
         if ((await muteBtn.count()) === 0) {
@@ -126,12 +151,81 @@ async function main() {
           throw new Error("missing Patio Feed stream selector <button>");
         }
         await patioBtn.click();
+        await page.waitForTimeout(100);
+        const patioActive = await page.evaluate(() => {
+          const btn = Array.from(document.querySelectorAll("button")).find((b) =>
+            /patio feed/i.test(b.textContent || b.getAttribute("aria-label") || "")
+          );
+          const btnMarked =
+            btn &&
+            (btn.getAttribute("aria-pressed") === "true" ||
+              btn.getAttribute("aria-current") === "true" ||
+              btn.getAttribute("data-active") === "true" ||
+              /active|selected/i.test(btn.className || ""));
+          const readoutHasPatio = Array.from(
+            document.querySelectorAll("h1, h2, h3, [data-active-stream], [role='status'], [data-slot='primary']")
+          ).some((el) => /patio feed/i.test(el.textContent || ""));
+          return Boolean(btnMarked || readoutHasPatio);
+        });
+        if (!patioActive) {
+          throw new Error("clicking Patio Feed did not update active stream readout or active state");
+        }
 
         const cinemaBtn = page.getByRole("button", { name: /cinema/i }).first();
         if ((await cinemaBtn.count()) === 0) {
           throw new Error("missing Cinema preset <button>");
         }
+        const cinemaClassBefore = await cinemaBtn.evaluate((el) => el.className || "");
         await cinemaBtn.click();
+        await page.waitForTimeout(100);
+        const cinemaActive = await cinemaBtn.evaluate((el, prevClass) => {
+          return (
+            el.getAttribute("aria-pressed") === "true" ||
+            el.getAttribute("aria-current") === "true" ||
+            el.getAttribute("data-active") === "true" ||
+            /active|selected/i.test(el.className || "") ||
+            (el.className || "") !== prevClass
+          );
+        }, cinemaClassBefore);
+        if (!cinemaActive) {
+          throw new Error("clicking Cinema preset did not mark Cinema as active");
+        }
+
+        // Click an Up-Next queue item and verify active stream changes
+        const queueResult = await page.evaluate(() => {
+          const containers = Array.from(document.querySelectorAll("section, article, aside, div")).filter((el) => {
+            const t = el.textContent || "";
+            return /up next|queue/i.test(t) && el.querySelectorAll("button").length > 0 && el.getBoundingClientRect().height < 600;
+          });
+          // Pick the smallest matching container
+          containers.sort((a, b) => a.textContent.length - b.textContent.length);
+          const queueContainer = containers[0];
+          if (!queueContainer) return { found: false };
+          const btns = Array.from(queueContainer.querySelectorAll("button")).filter(
+            (b) => !/patio feed/i.test(b.textContent || "") && (b.textContent || "").trim().length > 0
+          );
+          if (btns.length === 0) return { found: false };
+          const target = btns[0];
+          const label = (target.textContent || "").trim().split("\n")[0].trim();
+          target.click();
+          return { found: true, label };
+        });
+        if (queueResult.found && queueResult.label) {
+          await page.waitForTimeout(100);
+          const queueUpdated = await page.evaluate((lbl) => {
+            const norm = lbl.toLowerCase();
+            const activeHeading = Array.from(
+              document.querySelectorAll("h1, h2, h3, [data-active-stream], [role='status'], [data-slot='primary']")
+            ).some((el) => (el.textContent || "").toLowerCase().includes(norm));
+            const patioStillPressed = Array.from(document.querySelectorAll("button")).some(
+              (b) => /patio feed/i.test(b.textContent || "") && b.getAttribute("aria-pressed") === "true"
+            );
+            return activeHeading || !patioStillPressed;
+          }, queueResult.label);
+          if (!queueUpdated) {
+            throw new Error(`clicking Up-Next queue item '${queueResult.label}' did not update active stream`);
+          }
+        }
 
         await context.close();
         if (pageErrors.length > 0) {
@@ -140,7 +234,7 @@ async function main() {
         if (consoleErrors.length > 0) {
           throw new Error(`console errors: ${consoleErrors.join("; ")}`);
         }
-        return "live boot, play/pause, mute, stream selection, and preset controls verified";
+        return "live boot, play/pause toggle, mute, stream switch, Cinema preset, and Up-Next queue verified";
       })
     );
 
@@ -347,12 +441,19 @@ async function main() {
         }
 
         const context = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
+        await installReactRenderProbe(context);
         const page = await context.newPage();
         await gotoLoom(page, server.url);
 
-        const attached = await page.evaluate(() => {
+        const readPlaybackClock = () =>
+          page.evaluate(() => {
+            const m = document.body.innerText.match(/\b\d{1,2}:\d{2}\b/);
+            return m ? m[0] : "";
+          });
+
+        const presetCardFinder = () => {
           const candidates = Array.from(document.querySelectorAll("section, article, aside, div"));
-          const presetCard = candidates.find(
+          return candidates.find(
             (el) =>
               el.textContent &&
               el.textContent.includes("Daylight") &&
@@ -360,36 +461,58 @@ async function main() {
               !el.textContent.includes("00:") &&
               el.getBoundingClientRect().height < 420
           );
-          if (!presetCard) return false;
-          window.__loomSiblingMutations = 0;
-          window.__loomSiblingObs = new MutationObserver((list) => {
-            window.__loomSiblingMutations += list.length;
-          });
-          window.__loomSiblingObs.observe(presetCard, {
-            childList: true,
-            subtree: true,
-            characterData: true,
-            attributes: true,
-          });
-          return true;
-        });
+        };
 
-        if (!attached) {
+        const timeBefore = await readPlaybackClock();
+        const probe = await locateComponentRenderCount(page, presetCardFinder, async () => {
+          await page.waitForTimeout(2300);
+        });
+        const timeAfter = await readPlaybackClock();
+
+        if (!probe.found) {
           await context.close();
-          throw new Error("could not locate isolated Scene Presets panel for MutationObserver");
+          throw new Error("could not locate isolated Scene Presets panel for React render probe");
+        }
+        if (!timeBefore || !timeAfter || timeAfter === timeBefore) {
+          await context.close();
+          throw new Error(
+            `playback timestamp did not advance during 2.3s tick window (${timeBefore || "none"} -> ${timeAfter || "none"})`
+          );
+        }
+        if (probe.renders > 0) {
+          await context.close();
+          throw new Error(
+            `untouched Scene Presets component (${probe.componentName}) re-rendered ${probe.renders} times during 1Hz playback ticks`
+          );
+        }
+        if (probe.mutations > 0) {
+          await context.close();
+          throw new Error(
+            `untouched Scene Presets panel had ${probe.mutations} DOM mutations during 1Hz playback ticks`
+          );
         }
 
-        await page.waitForTimeout(2300);
-        const mutations = await page.evaluate(() => {
-          if (window.__loomSiblingObs) window.__loomSiblingObs.disconnect();
-          return window.__loomSiblingMutations || 0;
+        // Hidden-tab timer hygiene: playback timestamp must NOT advance while document.hidden = true
+        await page.evaluate(() => {
+          Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+        await page.waitForTimeout(150);
+        const timeHiddenStart = await readPlaybackClock();
+        await page.waitForTimeout(2200);
+        const timeHiddenEnd = await readPlaybackClock();
+        await page.evaluate(() => {
+          Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
+          document.dispatchEvent(new Event("visibilitychange"));
         });
         await context.close();
 
-        if (mutations > 0) {
-          throw new Error(`untouched Scene Presets panel had ${mutations} DOM mutations during 1Hz playback ticks`);
+        if (timeHiddenEnd !== timeHiddenStart) {
+          throw new Error(
+            `playback timer kept advancing while document.hidden=true (${timeHiddenStart} -> ${timeHiddenEnd})`
+          );
         }
-        return "0 DOM mutations on untouched sibling panel during 1Hz playback ticks";
+        return `0 Fiber re-renders (${probe.componentName}), 0 DOM mutations during ticks (${timeBefore} -> ${timeAfter}), and hidden-tab timer paused`;
       })
     );
 
