@@ -30,7 +30,7 @@ func TestBellowsGraderSeedFails(t *testing.T) {
 	require.False(t, rep.Passed)
 	require.Equal(t, "B1", rep.Scenarios[0].ID)
 	require.False(t, rep.Scenarios[0].Passed)
-	require.Contains(t, ReportSummary(rep), "spec=aerial-go-bellows")
+	require.Contains(t, ReportSummary(rep), "spec=writing-go-bellows")
 }
 
 func TestBellowsGraderCleanFixturePassesStaticAndTests(t *testing.T) {

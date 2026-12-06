@@ -14,9 +14,9 @@ Domains are grouped by target skill under `domains/<skill>/<domain>/`:
 - `domains/system-design-resilience/ledgerline/` — Webhook subscriptions & async payout batches (`ledgerline-chaos`, `ood`)
 - `domains/system-design-resilience/beacon/` — Coalesced status projections & multi-tenant card sync (`beacon-chaos`, `ood`)
 - `domains/system-design-resilience/sieve/` — Batch job ingestion & processing service (`sieve-chaos`, `ood`)
-- `domains/aerial-go/anvil/` — HTTP uptime monitor Go service (`anvil-grader`, `id`)
-- `domains/aerial-go/temper/` — Brownfield shortlink & bookmark Go service refactor (`temper-grader`, `id`)
-- `domains/aerial-go/bellows/` — Alert-rule evaluator Go service (`bellows-grader`, `ood`)
+- `domains/writing-go/anvil/` — HTTP uptime monitor Go service (`anvil-grader`, `id`)
+- `domains/writing-go/temper/` — Brownfield shortlink & bookmark Go service refactor (`temper-grader`, `id`)
+- `domains/writing-go/bellows/` — Alert-rule evaluator Go service (`bellows-grader`, `ood`)
 
 ## `rrsi.json` Manifest Schema
 

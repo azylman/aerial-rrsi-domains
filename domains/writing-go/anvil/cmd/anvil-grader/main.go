@@ -12,7 +12,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/azylman/aerial-rrsi-domains/domains/aerial-go/bellows/grader"
+	"github.com/azylman/aerial-rrsi-domains/domains/writing-go/anvil/grader"
 )
 
 type cliDeps struct {
@@ -44,10 +44,10 @@ func runMain(
 }
 
 func (d cliDeps) execute(ctx context.Context, args []string) int {
-	fs := flag.NewFlagSet("bellows-grader", flag.ContinueOnError)
+	fs := flag.NewFlagSet("anvil-grader", flag.ContinueOnError)
 	fs.SetOutput(d.stderr)
 
-	ws := fs.String("workspace", "", "Path to Bellows workspace directory")
+	ws := fs.String("workspace", "", "Path to Anvil workspace directory")
 	dbURL := fs.String("database-url", d.getenv("DATABASE_URL"), "PostgreSQL connection URL")
 	_ = fs.String("advertise-host", "", "Unused; accepted for eval-launcher CLI compatibility")
 	outPath := fs.String("out", "", "Optional file path for JSON report output")
@@ -75,10 +75,10 @@ func (d cliDeps) execute(ctx context.Context, args []string) int {
 
 func validateConfig(cfg grader.SuiteConfig) error {
 	if cfg.WorkspaceDir == "" {
-		return errors.New("bellows-grader: -workspace is required")
+		return errors.New("anvil-grader: -workspace is required")
 	}
 	if cfg.DatabaseURL == "" {
-		return errors.New("bellows-grader: -database-url or DATABASE_URL is required")
+		return errors.New("anvil-grader: -database-url or DATABASE_URL is required")
 	}
 	return nil
 }
@@ -86,11 +86,11 @@ func validateConfig(cfg grader.SuiteConfig) error {
 func (d cliDeps) emitReport(report grader.SuiteReport, outPath string) error {
 	encoded, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
-		return fmt.Errorf("bellows-grader: encode report: %w", err)
+		return fmt.Errorf("anvil-grader: encode report: %w", err)
 	}
 	if outPath != "" {
 		if writeErr := os.WriteFile(outPath, append(encoded, '\n'), 0o600); writeErr != nil {
-			return fmt.Errorf("bellows-grader: write report %s: %w", outPath, writeErr)
+			return fmt.Errorf("anvil-grader: write report %s: %w", outPath, writeErr)
 		}
 	}
 	writeMsg(d.stdout, string(encoded))

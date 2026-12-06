@@ -25,7 +25,7 @@ import (
 
 const (
 	// SpecID is the canonical Temper identifier emitted in SuiteReport.
-	SpecID = "aerial-go-temper"
+	SpecID = "writing-go-temper"
 
 	defaultStartupTimeout = 15 * time.Second
 	defaultTotalCovFloor  = 93.0

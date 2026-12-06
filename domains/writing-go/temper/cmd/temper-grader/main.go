@@ -12,7 +12,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/azylman/aerial-rrsi-domains/domains/aerial-go/temper/grader"
+	"github.com/azylman/aerial-rrsi-domains/domains/writing-go/temper/grader"
 )
 
 type cliDeps struct {

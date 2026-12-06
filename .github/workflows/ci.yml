@@ -72,16 +72,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - image: rrsi-domain-aerial-go-anvil
-            domain_dir: domains/aerial-go/anvil
+          - image: rrsi-domain-writing-go-anvil
+            domain_dir: domains/writing-go/anvil
             dockerfile: Dockerfile.go-pg
             verifier_pkg: cmd/anvil-grader
-          - image: rrsi-domain-aerial-go-temper
-            domain_dir: domains/aerial-go/temper
+          - image: rrsi-domain-writing-go-temper
+            domain_dir: domains/writing-go/temper
             dockerfile: Dockerfile.go-pg
             verifier_pkg: cmd/temper-grader
-          - image: rrsi-domain-aerial-go-bellows
-            domain_dir: domains/aerial-go/bellows
+          - image: rrsi-domain-writing-go-bellows
+            domain_dir: domains/writing-go/bellows
             dockerfile: Dockerfile.go-pg
             verifier_pkg: cmd/bellows-grader
           - image: rrsi-domain-system-design-resilience-pulse
