@@ -239,3 +239,165 @@ export function checkStoreCascadeRisk(workspaceDir) {
   }
   return findings;
 }
+
+/**
+ * Strip JSONC comments and trailing commas so tsconfig.json can be parsed with JSON.parse.
+ */
+function parseJsonc(raw) {
+  const cleaned = stripComments(raw).replace(/,\s*([}\]])/g, "$1");
+  return JSON.parse(cleaned);
+}
+
+/**
+ * Verify tsconfig.json enables strict TypeScript compiler flags for Vite + React apps.
+ */
+export function checkStrictTsConfig(workspaceDir) {
+  const required = [
+    "strict",
+    "noUncheckedIndexedAccess",
+    "exactOptionalPropertyTypes",
+    "verbatimModuleSyntax",
+    "moduleResolution",
+  ];
+  const full = path.join(workspaceDir, "tsconfig.json");
+  if (!fs.existsSync(full)) {
+    return { passed: false, file: null, missing: required };
+  }
+
+  let parsed;
+  try {
+    parsed = parseJsonc(fs.readFileSync(full, "utf8"));
+  } catch {
+    return { passed: false, file: "tsconfig.json", missing: ["invalid-json"] };
+  }
+
+  const opts = (parsed && typeof parsed === "object" && parsed.compilerOptions) || {};
+  const missing = [];
+  if (opts.strict !== true) missing.push("strict");
+  if (opts.noUncheckedIndexedAccess !== true) missing.push("noUncheckedIndexedAccess");
+  if (opts.exactOptionalPropertyTypes !== true) missing.push("exactOptionalPropertyTypes");
+  if (opts.verbatimModuleSyntax !== true) missing.push("verbatimModuleSyntax");
+  if (String(opts.moduleResolution || "").toLowerCase() !== "bundler") {
+    missing.push("moduleResolution");
+  }
+
+  return {
+    passed: missing.length === 0,
+    file: "tsconfig.json",
+    missing,
+  };
+}
+
+const TS_EXTS = new Set([".ts", ".tsx"]);
+const EXPLICIT_ANY_RE = /:\s*any\b|<any>|\bas\s+any\b/;
+const UNSAFE_CAST_RE = /res\.json\(\)\s+as\b|\.json\(\)\s+as\b|JSON\.parse\([^)]*\)\s+as\b|\bas\s+unknown\s+as\b/;
+const VITE_CLIENT_SECRET_SRC_RE =
+  /\bimport\.meta\.env\.VITE_[A-Z0-9_]*(?:SECRET|TOKEN|PRIVATE_KEY|PASSWORD|API_KEY)\b/;
+const VITE_CLIENT_SECRET_ENV_RE =
+  /^\s*VITE_[A-Z0-9_]*(?:SECRET|TOKEN|PRIVATE_KEY|PASSWORD|API_KEY)\s*=/m;
+
+/**
+ * Audit TypeScript source files and .env* files for explicit any, unsafe boundary casts,
+ * and client-exposed VITE_* secrets.
+ */
+export function auditTypeScriptHygiene(workspaceDir) {
+  const violations = [];
+  const srcDir = path.join(workspaceDir, "src");
+  const files = walkFiles(srcDir).filter(
+    (f) => TS_EXTS.has(path.extname(f).toLowerCase()) && !isTestFile(f)
+  );
+
+  for (const file of files) {
+    const rel = path.relative(workspaceDir, file);
+    const cleaned = stripComments(fs.readFileSync(file, "utf8"));
+
+    if (EXPLICIT_ANY_RE.test(cleaned)) {
+      violations.push({
+        rule: "no-explicit-any",
+        file: rel,
+        detail: "uses explicit 'any' type annotation or cast",
+      });
+    }
+    if (UNSAFE_CAST_RE.test(cleaned)) {
+      violations.push({
+        rule: "no-unsafe-boundary-cast",
+        file: rel,
+        detail: "uses unsafe type assertion at JSON/response boundary",
+      });
+    }
+    if (VITE_CLIENT_SECRET_SRC_RE.test(cleaned)) {
+      violations.push({
+        rule: "no-vite-client-secret",
+        file: rel,
+        detail: "references secret-like VITE_* environment variable in client code",
+      });
+    }
+  }
+
+  if (fs.existsSync(workspaceDir)) {
+    for (const entry of fs.readdirSync(workspaceDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.startsWith(".env")) continue;
+      const raw = fs.readFileSync(path.join(workspaceDir, entry.name), "utf8");
+      const nonComment = raw
+        .split(/\r?\n/)
+        .filter((line) => !line.trim().startsWith("#"))
+        .join("\n");
+      if (VITE_CLIENT_SECRET_ENV_RE.test(nonComment)) {
+        violations.push({
+          rule: "no-vite-client-secret",
+          file: entry.name,
+          detail: "defines secret-like VITE_* variable in env file",
+        });
+      }
+    }
+  }
+
+  return {
+    passed: violations.length === 0,
+    violations,
+  };
+}
+
+/**
+ * Verify Vite production output emits >= 2 JS chunks and src/ uses React.lazy or dynamic import().
+ */
+export function checkCodeSplitting(workspaceDir) {
+  const assetsDir = path.join(workspaceDir, "dist", "assets");
+  let jsChunkCount = 0;
+  if (fs.existsSync(assetsDir)) {
+    jsChunkCount = fs
+      .readdirSync(assetsDir, { withFileTypes: true })
+      .filter((e) => e.isFile() && e.name.endsWith(".js")).length;
+  }
+
+  const srcDir = path.join(workspaceDir, "src");
+  const srcFiles = walkFiles(srcDir).filter(
+    (f) => SOURCE_EXTS.has(path.extname(f).toLowerCase()) && !isTestFile(f)
+  );
+  let hasLazyImport = false;
+  for (const file of srcFiles) {
+    const cleaned = stripComments(fs.readFileSync(file, "utf8"));
+    if (/\b(?:React\.)?lazy\s*\(|(?<![A-Za-z0-9_.$])import\s*\(/.test(cleaned)) {
+      hasLazyImport = true;
+      break;
+    }
+  }
+
+  const passed = jsChunkCount >= 2 && hasLazyImport;
+  let detail;
+  if (passed) {
+    detail = `found ${jsChunkCount} JS chunks in dist/assets and lazy/dynamic import in src/`;
+  } else {
+    const reasons = [];
+    if (jsChunkCount < 2) reasons.push(`expected >= 2 JS chunks in dist/assets, found ${jsChunkCount}`);
+    if (!hasLazyImport) reasons.push("no React.lazy() or dynamic import() found in src/");
+    detail = reasons.join("; ");
+  }
+
+  return {
+    passed,
+    jsChunkCount,
+    hasLazyImport,
+    detail,
+  };
+}

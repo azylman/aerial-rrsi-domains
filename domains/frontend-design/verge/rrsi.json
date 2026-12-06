@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "skill": "frontend-design",
+  "spec": "requirements.md",
+  "prompt_file": "prompt.md",
+  "seed_dir": "seed",
+  "verifier": "verge-grader",
+  "critic_denylist": [
+    "verge",
+    "verge-grader",
+    "spec-verge",
+    "/api/workspaces",
+    "/api/connectors",
+    "/api/webhooks",
+    "/api/webhooks/test",
+    "/api/schemas",
+    "V1",
+    "V2",
+    "V3",
+    "V4",
+    "V5",
+    "V6",
+    "V7",
+    "V8",
+    "V9",
+    "V10"
+  ],
+  "split": "ood"
+}
