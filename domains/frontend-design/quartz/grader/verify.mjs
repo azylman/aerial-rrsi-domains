@@ -333,17 +333,26 @@ async function main() {
         });
 
         await page.waitForFunction(
-          () => document.body.innerText.includes("Elevated 502 responses in us-west"),
-          { timeout: 3000 }
+          () =>
+            document.body.innerText.includes("Elevated 502 responses in us-west") &&
+            document.body.innerText.includes("Canary check passed"),
+          { timeout: 5000 }
         );
         await page.waitForTimeout(250);
+        const bodyText = await page.evaluate(() => document.body.innerText);
         await context.close();
         backend.includeMalformed = false;
 
+        if (bodyText.includes("[object Object]")) {
+          throw new Error("malformed incident rendered raw '[object Object]' in DOM");
+        }
+        if (/\b999\b/.test(bodyText)) {
+          throw new Error("malformed incident id '999' rendered as a broken incident card");
+        }
         if (pageErrors.length > 0) {
           throw new Error(`uncaught pageerror on malformed payload: ${pageErrors.join("; ")}`);
         }
-        return "valid items rendered with 0 pageerror exceptions across malformed API and SSE payloads";
+        return "valid items and post-malformed SSE canary rendered cleanly with 0 pageerror exceptions";
       })
     );
 
@@ -361,11 +370,14 @@ async function main() {
         backend.resetTracking();
         await page.goto(server.url, { waitUntil: "domcontentloaded" });
         await page.waitForTimeout(150);
-        const loadingText = await page.evaluate(() => document.body.innerText.toLowerCase());
+        const loadingText = await page.evaluate(() => document.body.innerText);
         const hasLoadingAria =
           (await page.locator("[aria-busy='true'], [role='progressbar'], [role='status']").count()) > 0;
-        if (!loadingText.includes("load") && !hasLoadingAria) {
+        if (!loadingText.toLowerCase().includes("load") && !hasLoadingAria) {
           throw new Error("loading state not observable while initial requests are pending");
+        }
+        if (loadingText.includes("API Gateway")) {
+          throw new Error("stale ready-state fixture 'API Gateway' rendered during loading state");
         }
         backend.releaseSlow();
         await page.waitForFunction(() => document.body.innerText.includes("API Gateway"), { timeout: 5000 });
@@ -374,9 +386,14 @@ async function main() {
         backend.mode = "empty";
         await page.goto(server.url, { waitUntil: "domcontentloaded" });
         await page.waitForTimeout(300);
-        const emptyText = await page.evaluate(() => document.body.innerText.toLowerCase());
-        if (!emptyText.includes("no ") && !emptyText.includes("empty") && !emptyText.includes("0")) {
-          throw new Error("empty state not clearly rendered when endpoints return empty arrays");
+        const emptyText = await page.evaluate(() => document.body.innerText);
+        if (
+          !/\b(empty|no services|no incidents|no deployments|no data|nothing|none)\b/i.test(emptyText)
+        ) {
+          throw new Error("empty state not clearly rendered with explicit empty-state wording");
+        }
+        if (emptyText.includes("API Gateway")) {
+          throw new Error("stale ready-state fixture 'API Gateway' rendered during empty state");
         }
 
         // 3. Error + retry recovery
@@ -384,6 +401,14 @@ async function main() {
         await page.goto(server.url, { waitUntil: "domcontentloaded" });
         const retryBtn = page.getByRole("button", { name: /retry|try again|reload/i }).first();
         await retryBtn.waitFor({ state: "visible", timeout: 5000 });
+        const errorText = await page.evaluate(() => document.body.innerText);
+        const busyInError = await page.locator("[aria-busy='true']").count();
+        if (busyInError > 0) {
+          throw new Error("loading indicator ([aria-busy='true']) remained active during error state");
+        }
+        if (errorText.includes("API Gateway")) {
+          throw new Error("stale ready-state fixture 'API Gateway' rendered alongside error state");
+        }
 
         backend.mode = "ready";
         await retryBtn.click();

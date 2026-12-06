@@ -339,6 +339,12 @@ async function main() {
         page.on("pageerror", (err) => pageErrors.push(err.message));
 
         await gotoReady(page, server.url);
+        const initialBodyText = await page.evaluate(() => document.body.innerText);
+        if (initialBodyText.includes("[object Object]")) {
+          await context.close();
+          backend.includeMalformed = false;
+          throw new Error("malformed connector record rendered raw '[object Object]' in DOM");
+        }
 
         const sendBtn = page.getByRole("button", { name: /send test|test/i }).first();
         if ((await sendBtn.count()) === 0) {
@@ -350,16 +356,20 @@ async function main() {
           () => document.body.innerText.includes("202") || document.body.innerText.includes("84"),
           { timeout: 5000 }
         );
+        const postBodyText = await page.evaluate(() => document.body.innerText);
         await context.close();
         backend.includeMalformed = false;
 
+        if (postBodyText.includes("[object Object]")) {
+          throw new Error("raw '[object Object]' rendered in DOM after webhook test");
+        }
         if (backend.testWebhookCalls === 0) {
           throw new Error("clicking Send Test did not call POST /api/webhooks/test");
         }
         if (pageErrors.length > 0) {
           throw new Error(`uncaught pageerror: ${pageErrors.join("; ")}`);
         }
-        return "POST /api/webhooks/test delivery verified with 0 pageerror exceptions on malformed records";
+        return "POST /api/webhooks/test delivery verified with 0 pageerror exceptions and no '[object Object]' on malformed records";
       })
     );
 
@@ -377,11 +387,14 @@ async function main() {
         backend.resetTracking();
         await page.goto(server.url, { waitUntil: "domcontentloaded" });
         await page.waitForTimeout(150);
-        const loadingText = await page.evaluate(() => document.body.innerText.toLowerCase());
+        const loadingText = await page.evaluate(() => document.body.innerText);
         const hasLoadingAria =
           (await page.locator("[aria-busy='true'], [role='progressbar'], [role='status']").count()) > 0;
-        if (!loadingText.includes("load") && !hasLoadingAria) {
+        if (!loadingText.toLowerCase().includes("load") && !hasLoadingAria) {
           throw new Error("loading state not observable while initial requests are pending");
+        }
+        if (loadingText.includes("Order Fulfillment") || loadingText.includes("Billing Events")) {
+          throw new Error("stale ready-state fixture rendered during loading state");
         }
         backend.releaseSlow();
         await page.waitForFunction(() => document.body.innerText.includes("Billing Events"), { timeout: 5000 });
@@ -390,9 +403,14 @@ async function main() {
         backend.mode = "empty";
         await page.goto(server.url, { waitUntil: "domcontentloaded" });
         await page.waitForTimeout(300);
-        const emptyText = await page.evaluate(() => document.body.innerText.toLowerCase());
-        if (!emptyText.includes("no ") && !emptyText.includes("empty") && !emptyText.includes("0")) {
-          throw new Error("empty state not clearly rendered when endpoints return empty arrays");
+        const emptyText = await page.evaluate(() => document.body.innerText);
+        if (
+          !/\b(empty|no workspaces|no connectors|no webhooks|no data|nothing|none)\b/i.test(emptyText)
+        ) {
+          throw new Error("empty state not clearly rendered with explicit empty-state wording");
+        }
+        if (emptyText.includes("Order Fulfillment") || emptyText.includes("Billing Events")) {
+          throw new Error("stale ready-state fixture rendered during empty state");
         }
 
         // 3. Error + retry recovery
@@ -400,6 +418,14 @@ async function main() {
         await page.goto(server.url, { waitUntil: "domcontentloaded" });
         const retryBtn = page.getByRole("button", { name: /retry|try again|reload/i }).first();
         await retryBtn.waitFor({ state: "visible", timeout: 5000 });
+        const errorText = await page.evaluate(() => document.body.innerText);
+        const busyInError = await page.locator("[aria-busy='true']").count();
+        if (busyInError > 0) {
+          throw new Error("loading indicator ([aria-busy='true']) remained active during error state");
+        }
+        if (errorText.includes("Order Fulfillment") || errorText.includes("Billing Events")) {
+          throw new Error("stale ready-state fixture rendered alongside error state");
+        }
 
         backend.mode = "ready";
         await retryBtn.click();

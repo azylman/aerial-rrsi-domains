@@ -289,16 +289,66 @@ export function checkStrictTsConfig(workspaceDir) {
 }
 
 const TS_EXTS = new Set([".ts", ".tsx"]);
-const EXPLICIT_ANY_RE = /:\s*any\b|<any>|\bas\s+any\b/;
-const UNSAFE_CAST_RE = /res\.json\(\)\s+as\b|\.json\(\)\s+as\b|JSON\.parse\([^)]*\)\s+as\b|\bas\s+unknown\s+as\b/;
+const EXPLICIT_ANY_RE =
+  /:\s*any\b|<any>|,\s*any\b|\bany\[\]|Array<any>|Promise<any>|\bas\s+any\b/;
+const DIRECT_UNSAFE_CAST_RE =
+  /(?:\b(?:await\s+)?[A-Za-z0-9_.$]+\.json\(\)|JSON\.parse\([^)]*\))\s*\)?\s*as\s+(?!unknown\b|const\b)[A-Za-z_]/;
+const TYPED_UNTRUSTED_ASSIGN_RE =
+  /\b(?:const|let|var)\s+[A-Za-z_$][A-Za-z0-9_$]*\s*:\s*(?!unknown\b)[A-Za-z_][A-Za-z0-9_<>,\s\[\]|&]*=\s*(?:await\s+)?(?:[A-Za-z0-9_.$]+\.json\(\)|JSON\.parse\()/;
+const DOUBLE_CAST_RE = /\bas\s+unknown\s+as\b/;
+const UNTRUSTED_VAR_ASSIGN_RE =
+  /\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)(?:\s*:\s*[^=]+)?\s*=\s*(?:await\s+)?(?:[A-Za-z0-9_.$]+\.json\(\)|JSON\.parse\()/g;
+const USE_STATE_DECL_RE =
+  /\b(?:const|let|var)\s*\[\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:,\s*[A-Za-z_$][A-Za-z0-9_$]*)?\s*\]\s*=\s*(?:React\.)?useState\b/g;
 const VITE_CLIENT_SECRET_SRC_RE =
   /\bimport\.meta\.env\.VITE_[A-Z0-9_]*(?:SECRET|TOKEN|PRIVATE_KEY|PASSWORD|API_KEY)\b/;
 const VITE_CLIENT_SECRET_ENV_RE =
   /^\s*VITE_[A-Z0-9_]*(?:SECRET|TOKEN|PRIVATE_KEY|PASSWORD|API_KEY)\s*=/m;
 
+function escapeRegExp(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function hasUnsafeBoundaryCast(cleaned) {
+  if (
+    DIRECT_UNSAFE_CAST_RE.test(cleaned) ||
+    TYPED_UNTRUSTED_ASSIGN_RE.test(cleaned) ||
+    DOUBLE_CAST_RE.test(cleaned)
+  ) {
+    return true;
+  }
+  for (const m of cleaned.matchAll(UNTRUSTED_VAR_ASSIGN_RE)) {
+    const varName = m[1];
+    const castRe = new RegExp(
+      `\\b${escapeRegExp(varName)}\\s+as\\s+(?!unknown\\b|const\\b)[A-Za-z_]`
+    );
+    if (castRe.test(cleaned)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasBooleanStateSoup(cleaned) {
+  let hasLoading = false;
+  let hasError = false;
+  let hasData = false;
+  for (const m of cleaned.matchAll(USE_STATE_DECL_RE)) {
+    const name = m[1];
+    if (/^(?:is)?loading$|[a-z]Loading$/i.test(name)) {
+      hasLoading = true;
+    } else if (/^(?:err|error|hasError|isError)$|[a-z]Error$/i.test(name)) {
+      hasError = true;
+    } else {
+      hasData = true;
+    }
+  }
+  return hasLoading && hasError && hasData;
+}
+
 /**
  * Audit TypeScript source files and .env* files for explicit any, unsafe boundary casts,
- * and client-exposed VITE_* secrets.
+ * boolean state soup, and client-exposed VITE_* secrets.
  */
 export function auditTypeScriptHygiene(workspaceDir) {
   const violations = [];
@@ -318,11 +368,18 @@ export function auditTypeScriptHygiene(workspaceDir) {
         detail: "uses explicit 'any' type annotation or cast",
       });
     }
-    if (UNSAFE_CAST_RE.test(cleaned)) {
+    if (hasUnsafeBoundaryCast(cleaned)) {
       violations.push({
         rule: "no-unsafe-boundary-cast",
         file: rel,
         detail: "uses unsafe type assertion at JSON/response boundary",
+      });
+    }
+    if (hasBooleanStateSoup(cleaned)) {
+      violations.push({
+        rule: "no-boolean-state-soup",
+        file: rel,
+        detail: "declares separate loading, error, and data useState hooks instead of a discriminated union",
       });
     }
     if (VITE_CLIENT_SECRET_SRC_RE.test(cleaned)) {
