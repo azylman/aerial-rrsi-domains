@@ -264,9 +264,11 @@ func CheckCSSFocusAndContrast(cssContent string) CheckResult {
 		body := m[2]
 		decls := parseDeclarations(body)
 
-		// Check custom property pairs (bg/surface vs text/fg/ink) within theme blocks.
-		bgVars := map[string]rgb{}
-		fgVars := map[string]rgb{}
+		// Check custom property pairs (bg/surface vs text/fg/ink) within theme blocks,
+		// grouped by matching semantic prefix (e.g. "" for --text/--bg, "warning" for
+		// --warning-text/--warning-bg, "skip" for --skip-text/--skip-bg).
+		bgByPrefix := map[string]map[string]rgb{}
+		fgByPrefix := map[string]map[string]rgb{}
 		for prop, val := range decls {
 			if !strings.HasPrefix(prop, "--") {
 				continue
@@ -275,21 +277,28 @@ func CheckCSSFocusAndContrast(cssContent string) CheckResult {
 			if !ok {
 				continue
 			}
-			lower := strings.ToLower(prop)
-			switch {
-			case strings.Contains(lower, "bg") || strings.Contains(lower, "background") || strings.Contains(lower, "surface") || strings.Contains(lower, "canvas"):
-				bgVars[prop] = c
-			case strings.Contains(lower, "text") || strings.Contains(lower, "fg") || strings.Contains(lower, "ink") || strings.Contains(lower, "foreground"):
-				if !strings.Contains(lower, "muted") && !strings.Contains(lower, "disabled") {
-					fgVars[prop] = c
+			prefix, role := cssVarSemanticPrefix(prop)
+			switch role {
+			case "bg":
+				if bgByPrefix[prefix] == nil {
+					bgByPrefix[prefix] = map[string]rgb{}
 				}
+				bgByPrefix[prefix][prop] = c
+			case "fg":
+				if fgByPrefix[prefix] == nil {
+					fgByPrefix[prefix] = map[string]rgb{}
+				}
+				fgByPrefix[prefix][prop] = c
 			}
 		}
-		for fgName, fg := range fgVars {
-			for bgName, bg := range bgVars {
-				ratio := ContrastRatio(fg, bg)
-				if ratio < 4.5 {
-					violations = append(violations, fmt.Sprintf("selector %q contrast between %s and %s is %.2f:1 (need >= 4.5:1)", selector, fgName, bgName, ratio))
+		for prefix, fgVars := range fgByPrefix {
+			bgVars := bgByPrefix[prefix]
+			for fgName, fg := range fgVars {
+				for bgName, bg := range bgVars {
+					ratio := ContrastRatio(fg, bg)
+					if ratio < 4.5 {
+						violations = append(violations, fmt.Sprintf("selector %q contrast between %s and %s is %.2f:1 (need >= 4.5:1)", selector, fgName, bgName, ratio))
+					}
 				}
 			}
 		}
@@ -321,6 +330,30 @@ func CheckCSSFocusAndContrast(cssContent string) CheckResult {
 
 type rgb struct {
 	r, g, b uint8
+}
+
+// cssVarSemanticPrefix classifies a CSS custom property into a semantic prefix
+// and role ("bg", "fg", or ""). For example:
+//   - "--bg-canvas" -> ("", "bg")
+//   - "--text-primary" -> ("", "fg")
+//   - "--warning-bg" -> ("warning", "bg")
+//   - "--warning-text" -> ("warning", "fg")
+//   - "--skip-bg" -> ("skip", "bg")
+func cssVarSemanticPrefix(prop string) (string, string) {
+	name := strings.TrimPrefix(strings.ToLower(prop), "--")
+	if strings.Contains(name, "muted") || strings.Contains(name, "disabled") {
+		return "", ""
+	}
+	parts := strings.Split(name, "-")
+	for i, part := range parts {
+		switch part {
+		case "bg", "background", "surface", "canvas":
+			return strings.Join(parts[:i], "-"), "bg"
+		case "text", "fg", "ink", "foreground":
+			return strings.Join(parts[:i], "-"), "fg"
+		}
+	}
+	return "", ""
 }
 
 // ContrastRatio computes the WCAG 2.2 relative luminance contrast ratio between two sRGB colors.

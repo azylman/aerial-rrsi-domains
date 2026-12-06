@@ -280,21 +280,8 @@ func checkQ3QuadrantTemplates(docsPages []docgrader.Document) (bool, string) {
 }
 
 func checkQ4PreActionWarning(allDocs []docgrader.Document) (bool, string) {
-	foundDoc := false
-	for _, d := range allDocs {
-		if strings.Contains(d.Raw, "quill purge") {
-			foundDoc = true
-			res := docgrader.CheckPreActionWarning(d, `quill\s+purge\s+--force`)
-			if res.Passed {
-				return true, ""
-			}
-			return false, res.Summary()
-		}
-	}
-	if !foundDoc {
-		return false, "no documentation page covers `quill purge --force`"
-	}
-	return false, "missing pre-action warning before `quill purge --force`"
+	res := docgrader.CheckPreActionWarningInDocs(allDocs, `quill\s+purge\s+--force`)
+	return res.Passed, res.Summary()
 }
 
 func checkQ5BannedWords(allDocs []docgrader.Document) (bool, string) {

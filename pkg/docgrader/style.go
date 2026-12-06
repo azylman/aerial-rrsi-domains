@@ -79,6 +79,8 @@ func CheckHeadingHierarchy(doc Document) CheckResult {
 	}
 }
 
+var numberedPrefixRe = regexp.MustCompile(`^\d+(?:\.\d+)*[.):]$`)
+
 func checkSentenceCase(heading string) []string {
 	// Strip inline code spans so symbols like `MyStruct` are ignored.
 	cleaned := inlineCodeRe.ReplaceAllString(heading, " ")
@@ -88,14 +90,22 @@ func checkSentenceCase(heading string) []string {
 	tokens := strings.Fields(cleaned)
 	var bad []string
 	wordIdx := 0
+	allowNextCap := false
 	for _, rawTok := range tokens {
 		tok := strings.Trim(rawTok, ".,:;!?()[]{}\"'`—–-")
 		if tok == "" {
+			if strings.HasSuffix(rawTok, ":") {
+				allowNextCap = true
+			}
 			continue
 		}
 		wordIdx++
-		// First word is expected to be capitalized.
-		if wordIdx == 1 {
+		// First word is expected to be capitalized. Also allow capitalization
+		// of the first word immediately following a colon (e.g. "Step 1: Build
+		// the Quill binary") or a numbered prefix (e.g. "1. Build the binary").
+		canCap := wordIdx == 1 || allowNextCap
+		allowNextCap = strings.HasSuffix(rawTok, ":") || (wordIdx == 1 && numberedPrefixRe.MatchString(rawTok))
+		if canCap {
 			continue
 		}
 		if isAllowedCapitalizedToken(tok) {
@@ -347,7 +357,8 @@ func CheckLinkTextAndTargets(doc Document, rootDir string) CheckResult {
 var warningLineRe = regexp.MustCompile(`(?i)\b(warning|caution|danger|destructive)\b`)
 
 // CheckPreActionWarning verifies a warning/caution admonition appears BEFORE
-// the line containing dangerousPattern, never only after.
+// the first procedural (fenced code block or ordered list step) occurrence of
+// dangerousPattern in doc, never only after.
 func CheckPreActionWarning(doc Document, dangerousPattern string) CheckResult {
 	re, err := regexp.Compile(dangerousPattern)
 	if err != nil {
@@ -357,26 +368,96 @@ func CheckPreActionWarning(doc Document, dangerousPattern string) CheckResult {
 		}
 	}
 
-	rawLines := strings.Split(doc.Raw, "\n")
-	dangerLine := -1
-	for i, line := range rawLines {
-		if re.MatchString(line) {
-			dangerLine = i + 1
-			break
-		}
-	}
+	dangerLine := findProceduralDangerLine(doc, re)
 	if dangerLine == -1 {
 		return CheckResult{
 			Passed:     false,
-			Violations: []string{fmt.Sprintf("%s: dangerous pattern %q not found in document", doc.Path, dangerousPattern)},
+			Violations: []string{fmt.Sprintf("%s: dangerous pattern %q not found in procedural step or fenced code block", doc.Path, dangerousPattern)},
 		}
 	}
 
+	if hasPrecedingWarning(doc, dangerLine) {
+		return CheckResult{Passed: true}
+	}
+
+	return CheckResult{
+		Passed:     false,
+		Violations: []string{fmt.Sprintf("%s:%d dangerous operation matching %q has no preceding warning/caution admonition", doc.Path, dangerLine, dangerousPattern)},
+	}
+}
+
+// CheckPreActionWarningInDocs verifies across a document set that:
+//   - at least one document contains dangerousPattern inside a fenced code block
+//     or ordered procedural step, and
+//   - every document with such a procedural/fenced occurrence has a preceding
+//     warning/caution admonition before it.
+//
+// Incidental inline mentions in non-procedural overview/architecture prose are ignored.
+func CheckPreActionWarningInDocs(docs []Document, dangerousPattern string) CheckResult {
+	re, err := regexp.Compile(dangerousPattern)
+	if err != nil {
+		return CheckResult{
+			Passed:     false,
+			Violations: []string{fmt.Sprintf("invalid dangerousPattern %q: %v", dangerousPattern, err)},
+		}
+	}
+
+	foundProcedural := false
+	var violations []string
+	for _, doc := range docs {
+		dangerLine := findProceduralDangerLine(doc, re)
+		if dangerLine == -1 {
+			continue
+		}
+		foundProcedural = true
+		if !hasPrecedingWarning(doc, dangerLine) {
+			violations = append(violations, fmt.Sprintf("%s:%d dangerous operation matching %q has no preceding warning/caution admonition", doc.Path, dangerLine, dangerousPattern))
+		}
+	}
+
+	if !foundProcedural {
+		return CheckResult{
+			Passed:     false,
+			Violations: []string{fmt.Sprintf("dangerous pattern %q not found in any procedural step or fenced code block", dangerousPattern)},
+		}
+	}
+
+	return CheckResult{
+		Passed:     len(violations) == 0,
+		Violations: violations,
+	}
+}
+
+func findProceduralDangerLine(doc Document, re *regexp.Regexp) int {
+	dangerLine := -1
+	for _, cb := range doc.CodeBlocks {
+		lines := strings.Split(cb.Content, "\n")
+		for i, line := range lines {
+			if re.MatchString(line) {
+				lineNum := cb.StartLine + 1 + i
+				if dangerLine == -1 || lineNum < dangerLine {
+					dangerLine = lineNum
+				}
+				break
+			}
+		}
+	}
+	for _, item := range doc.OrderedItems {
+		if re.MatchString(item.Text) {
+			if dangerLine == -1 || item.Line < dangerLine {
+				dangerLine = item.Line
+			}
+		}
+	}
+	return dangerLine
+}
+
+func hasPrecedingWarning(doc Document, dangerLine int) bool {
 	for _, adm := range doc.Admonitions {
 		switch adm.Kind {
 		case "warning", "caution", "danger", "destructive":
 			if adm.Line < dangerLine {
-				return CheckResult{Passed: true}
+				return true
 			}
 		}
 	}
@@ -387,14 +468,10 @@ func CheckPreActionWarning(doc Document, dangerousPattern string) CheckResult {
 			break
 		}
 		if warningLineRe.MatchString(line.Text) {
-			return CheckResult{Passed: true}
+			return true
 		}
 	}
-
-	return CheckResult{
-		Passed:     false,
-		Violations: []string{fmt.Sprintf("%s:%d dangerous operation matching %q has no preceding warning/caution admonition", doc.Path, dangerLine, dangerousPattern)},
-	}
+	return false
 }
 
 var (
