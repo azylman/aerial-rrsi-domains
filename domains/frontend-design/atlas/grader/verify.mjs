@@ -168,17 +168,59 @@ async function sampleChartMarks(page) {
       );
     }
 
+    function isDecorativeRect(el, r, svgRect) {
+      if (el.tagName.toLowerCase() !== "rect") return false;
+      if (
+        el.getAttribute("aria-hidden") === "true" ||
+        el.getAttribute("role") === "presentation" ||
+        el.hasAttribute("data-track") ||
+        el.hasAttribute("data-background") ||
+        /track|bg|background|grid|plot-area/i.test(el.getAttribute("class") || "")
+      ) {
+        return true;
+      }
+      if (
+        svgRect.width > 0 &&
+        svgRect.height > 0 &&
+        r.width >= svgRect.width * 0.8 &&
+        r.height >= svgRect.height * 0.8
+      ) {
+        return true;
+      }
+      let sib = el.nextElementSibling;
+      while (sib) {
+        if (sib.tagName.toLowerCase() === "rect") {
+          const sr = sib.getBoundingClientRect();
+          const sameHorizontalTrack =
+            Math.abs(r.y - sr.y) <= 2 &&
+            Math.abs(r.height - sr.height) <= 2 &&
+            r.width > sr.width;
+          const sameVerticalTrack =
+            Math.abs(r.x - sr.x) <= 2 &&
+            Math.abs(r.width - sr.width) <= 2 &&
+            r.height > sr.height;
+          if (sameHorizontalTrack || sameVerticalTrack) {
+            return true;
+          }
+        }
+        sib = sib.nextElementSibling;
+      }
+      return false;
+    }
+
     const marks = [];
     const svgs = Array.from(document.querySelectorAll("svg")).filter((svg) => {
       const r = svg.getBoundingClientRect();
       return r.width >= 120 && r.height >= 80;
     });
     for (const svg of svgs) {
+      const svgRect = svg.getBoundingClientRect();
       const bg = getEffectiveBg(svg);
       const shapes = svg.querySelectorAll("path, rect, circle");
       for (const el of shapes) {
         const r = el.getBoundingClientRect();
         if (r.width < 2 && r.height < 2) continue;
+        if (isDecorativeRect(el, r, svgRect)) continue;
         const style = getComputedStyle(el);
         const opacity = parseFloat(style.opacity || "1");
         if (opacity < 0.4) continue;
@@ -194,10 +236,71 @@ async function sampleChartMarks(page) {
   });
 }
 
+async function getPageEffectiveBg(page) {
+  return page.evaluate(() => {
+    function parseRgba(bg) {
+      const m = bg && bg.match(/^rgba?\(\s*([^)]+)\s*\)$/);
+      if (!m) return null;
+      const parts = m[1].replace(/\//g, " ").split(/[\s,]+/).filter(Boolean).map(Number);
+      if (parts.length < 3 || parts.some(Number.isNaN)) return null;
+      return { r: parts[0], g: parts[1], b: parts[2], a: parts.length >= 4 ? parts[3] : 1 };
+    }
+
+    const candidates = [
+      document.querySelector("main"),
+      document.querySelector("#root"),
+      document.body,
+      document.documentElement,
+    ];
+    const seen = new Set();
+    const layers = [];
+    for (const el of candidates) {
+      if (!el || seen.has(el)) continue;
+      seen.add(el);
+      const parsed = parseRgba(getComputedStyle(el).backgroundColor);
+      if (parsed && parsed.a > 0) {
+        layers.push(parsed);
+        if (parsed.a >= 1) break;
+      }
+    }
+    let out = { r: 255, g: 255, b: 255, a: 1 };
+    for (let i = layers.length - 1; i >= 0; i--) {
+      const fg = layers[i];
+      const a = fg.a;
+      out = {
+        r: Math.round(fg.r * a + out.r * (1 - a)),
+        g: Math.round(fg.g * a + out.g * (1 - a)),
+        b: Math.round(fg.b * a + out.b * (1 - a)),
+        a: 1,
+      };
+    }
+    return `rgb(${out.r}, ${out.g}, ${out.b})`;
+  });
+}
+
 async function findThemeToggle(page) {
-  return page
-    .getByRole("button", { name: /theme|dark|light|mode/i })
-    .first();
+  const candidates = [
+    page.getByRole("button", { name: /theme|dark|light|mode|appearance/i }),
+    page.getByRole("switch", { name: /theme|dark|light|mode|appearance/i }),
+    page.getByRole("checkbox", { name: /theme|dark|light|mode|appearance/i }),
+    page.locator(
+      "[data-theme-toggle], button[aria-label*='theme' i], button[aria-label*='dark' i], button[aria-label*='light' i]"
+    ),
+  ];
+
+  for (const loc of candidates) {
+    const count = await loc.count();
+    if (count === 0) continue;
+    if (count >= 2) {
+      const firstPressed = await loc.first().getAttribute("aria-pressed");
+      if (firstPressed === "true") {
+        return loc.nth(1);
+      }
+    }
+    return loc.first();
+  }
+
+  return candidates[0].first();
 }
 
 async function main() {
@@ -368,10 +471,10 @@ async function main() {
           throw new Error("missing Dark/Light theme toggle <button>");
         }
 
-        const bgBefore = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+        const bgBefore = await getPageEffectiveBg(page);
         await toggle.click();
         await page.waitForTimeout(150);
-        const bgAfter = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+        const bgAfter = await getPageEffectiveBg(page);
         const cookieAfterToggle = await page.evaluate(() => document.cookie);
 
         const match = cookieAfterToggle.match(/(?:^|;\s*)theme=(dark|light)(?:;|$)/);
@@ -381,13 +484,13 @@ async function main() {
         }
         if (bgBefore === bgAfter) {
           await context.close();
-          throw new Error(`body backgroundColor did not change on theme toggle (remained ${bgBefore})`);
+          throw new Error(`effective page backgroundColor did not change on theme toggle (remained ${bgBefore})`);
         }
 
         const expectedTheme = match[1];
         await page.reload({ waitUntil: "domcontentloaded" });
         await page.waitForFunction(() => document.body.innerText.includes("Enterprise"), { timeout: 10_000 });
-        const bgAfterReload = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+        const bgAfterReload = await getPageEffectiveBg(page);
         await context.close();
 
         if (bgAfterReload !== bgAfter) {
