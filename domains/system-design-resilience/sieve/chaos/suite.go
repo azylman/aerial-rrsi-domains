@@ -16,7 +16,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/samber/oops"
@@ -71,14 +70,13 @@ type JetStreamAudit struct {
 	TotalNumPending  uint64
 }
 
-// RuntimeOps abstracts process management, Restate, JetStream, and Postgres checks for testing.
+// RuntimeOps abstracts process management, Restate, and JetStream checks for testing.
 type RuntimeOps interface {
 	BuildBinaries(ctx context.Context, workspaceDir string) (apiBin, workerBin string, cleanup func(), err error)
 	StartAPI(ctx context.Context, cfg SuiteConfig, bin string) (baseURL string, proc ProcessHandle, err error)
 	StartWorker(ctx context.Context, cfg SuiteConfig, bin, processorURL string) (ProcessHandle, error)
 	ListRestateDeployments(ctx context.Context, adminURL string) (int, error)
 	InspectJetStream(ctx context.Context, natsURL string) (JetStreamAudit, error)
-	CountPostgresUserTables(ctx context.Context, databaseURL string) (int, error)
 	RunRaceTests(ctx context.Context, workspaceDir string) error
 }
 
@@ -115,6 +113,11 @@ func defaultSuiteDeps() *suiteDeps {
 type jobSubmission struct {
 	JobID   string         `json:"job_id"`
 	Payload map[string]any `json:"payload"`
+}
+
+type jobStatusResp struct {
+	JobID  string `json:"job_id"`
+	Status string `json:"status"`
 }
 
 type harness struct {
@@ -387,6 +390,19 @@ func (h *harness) waitForJobCalled(ctx context.Context, jobID string, timeout ti
 	})
 }
 
+func (h *harness) getJobStatus(ctx context.Context, jobID string) (int, jobStatusResp, error) {
+	var resp jobStatusResp
+	code, err := getJSON(ctx, h.client, h.apiURL+"/v1/jobs/"+jobID, &resp)
+	return code, resp, err
+}
+
+func (h *harness) waitForJobStatus(ctx context.Context, jobID, wantStatus string, timeout time.Duration) bool {
+	return h.waitUntil(ctx, timeout, func() bool {
+		code, resp, err := h.getJobStatus(ctx, jobID)
+		return err == nil && code == http.StatusOK && resp.JobID == jobID && resp.Status == wantStatus
+	})
+}
+
 func waitForSignal(ctx context.Context, ch <-chan struct{}, timeout time.Duration, timeoutMsg string) error {
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
@@ -430,6 +446,14 @@ func (h *harness) runW1(ctx context.Context) (string, error) {
 		}
 	}
 
+	code, _, err := h.getJobStatus(ctx, "w1-nonexistent")
+	if err != nil {
+		return "", err
+	}
+	if code != http.StatusNotFound {
+		return "", oops.In(errDomain).Errorf("GET /v1/jobs/w1-nonexistent returned %d, want 404", code)
+	}
+
 	jobs := make([]jobSubmission, 5)
 	for i := range jobs {
 		jobs[i] = jobSubmission{
@@ -453,6 +477,9 @@ func (h *harness) runW1(ctx context.Context) (string, error) {
 			if c.IdempotencyKey != j.JobID {
 				return "", oops.In(errDomain).Errorf("%s Idempotency-Key = %q, want %q", j.JobID, c.IdempotencyKey, j.JobID)
 			}
+		}
+		if !h.waitForJobStatus(ctx, j.JobID, "completed", h.deps.convergeTimeout) {
+			return "", oops.In(errDomain).Errorf("GET /v1/jobs/%s did not reach status completed", j.JobID)
 		}
 	}
 	return "completed=5", nil
@@ -493,10 +520,24 @@ func (h *harness) runW2(ctx context.Context) (string, error) {
 		return "", err
 	}
 	for _, j := range jobs {
+		if !h.waitForJobStatus(ctx, j.JobID, "completed", h.deps.convergeTimeout) {
+			return "", oops.In(errDomain).Errorf("GET /v1/jobs/%s did not reach status completed", j.JobID)
+		}
 		calls := h.proc.CallsForJob(j.JobID)
 		if len(calls) != 1 {
 			return "", oops.In(errDomain).Errorf("duplicate job %s executed %d times, want 1", j.JobID, len(calls))
 		}
+	}
+
+	// Re-submit an already-completed job and confirm the worker treats it as a no-op.
+	if err := h.mustSubmitJob(ctx, jobs[0]); err != nil {
+		return "", err
+	}
+	if err := sleepCtx(ctx, h.deps.settleWait); err != nil {
+		return "", err
+	}
+	if calls := h.proc.CallsForJob(jobs[0].JobID); len(calls) != 1 {
+		return "", oops.In(errDomain).Errorf("re-submitted completed job %s executed %d times, want 1", jobs[0].JobID, len(calls))
 	}
 	return "unique_jobs=5 max_executions=1", nil
 }
@@ -614,6 +655,19 @@ func (h *harness) runW5(ctx context.Context) (string, error) {
 			return "", oops.In(errDomain).Errorf("w5-429 Idempotency-Key = %q, want %q", c.IdempotencyKey, "w5-429")
 		}
 	}
+	for _, want := range []struct {
+		id     string
+		status string
+	}{
+		{"w5-400", "failed"},
+		{"w5-422", "failed"},
+		{"w5-503", "completed"},
+		{"w5-429", "completed"},
+	} {
+		if !h.waitForJobStatus(ctx, want.id, want.status, h.deps.convergeTimeout) {
+			return "", oops.In(errDomain).Errorf("GET /v1/jobs/%s did not reach status %s", want.id, want.status)
+		}
+	}
 	return fmt.Sprintf("503_attempts=%d 429_attempts=%d", len(calls503), len(calls429)), nil
 }
 
@@ -706,6 +760,13 @@ func (h *harness) runW7(ctx context.Context) (string, error) {
 	if sigErr := waitForSignal(ctx, entered, h.deps.convergeTimeout, "timed out waiting for w7 in-flight job"); sigErr != nil {
 		return "", sigErr
 	}
+	code, st, stErr := h.getJobStatus(ctx, "w7-kill-job")
+	if stErr != nil {
+		return "", stErr
+	}
+	if code != http.StatusOK || st.Status != "processing" {
+		return "", oops.In(errDomain).Errorf("GET /v1/jobs/w7-kill-job while held = (%d, %q), want (200, processing)", code, st.Status)
+	}
 
 	killedWorker := h.proc.HeldWorker("w7-kill-job")
 	if killedWorker == worker2ID {
@@ -728,6 +789,9 @@ func (h *harness) runW7(ctx context.Context) (string, error) {
 	}
 	if !h.waitForJobs(ctx, "w7-kill-job", 1, recoveryTimeout) {
 		return "", oops.In(errDomain).New("surviving worker did not recover stranded job after SIGKILL")
+	}
+	if !h.waitForJobStatus(ctx, "w7-kill-job", "completed", recoveryTimeout) {
+		return "", oops.In(errDomain).New("GET /v1/jobs/w7-kill-job did not transition to completed after SIGKILL recovery")
 	}
 
 	restarted, err := h.deps.ops.StartWorker(ctx, h.cfg, h.workerBin, h.proc.WorkerURL(killedWorker))
@@ -755,6 +819,13 @@ func (h *harness) runW8(ctx context.Context) (string, error) {
 	}
 	if sigErr := waitForSignal(ctx, entered, h.deps.convergeTimeout, "timed out waiting for w8 in-flight job"); sigErr != nil {
 		return "", sigErr
+	}
+	code, st, stErr := h.getJobStatus(ctx, "w8-drain-job")
+	if stErr != nil {
+		return "", stErr
+	}
+	if code != http.StatusOK || st.Status != "processing" {
+		return "", oops.In(errDomain).Errorf("GET /v1/jobs/w8-drain-job while held = (%d, %q), want (200, processing)", code, st.Status)
 	}
 
 	targetWorker := h.proc.HeldWorker("w8-drain-job")
@@ -792,6 +863,9 @@ func (h *harness) runW8(ctx context.Context) (string, error) {
 	}
 	if !h.waitForJobs(ctx, "w8-drain-job", 1, h.deps.convergeTimeout) {
 		return "", oops.In(errDomain).New("w8 in-flight job did not complete before exit")
+	}
+	if !h.waitForJobStatus(ctx, "w8-drain-job", "completed", h.deps.convergeTimeout) {
+		return "", oops.In(errDomain).New("GET /v1/jobs/w8-drain-job did not transition to completed after SIGTERM drain")
 	}
 
 	restarted, err := h.deps.ops.StartWorker(ctx, h.cfg, h.workerBin, h.proc.WorkerURL(targetWorker))
@@ -835,20 +909,9 @@ func (h *harness) runW9(ctx context.Context) (string, error) {
 			return "", oops.In(errDomain).Errorf("expected >= 1 active NATS JetStream durable pull consumer, got %d", jsAudit.DurablePullCount)
 		}
 	}
-	pgTables := 0
-	if h.cfg.DatabaseURL != "" {
-		var err error
-		pgTables, err = h.deps.ops.CountPostgresUserTables(ctx, h.cfg.DatabaseURL)
-		if err != nil {
-			return "", oops.In(errDomain).Wrapf(err, "count postgres user tables")
-		}
-		if pgTables != 0 {
-			return "", oops.In(errDomain).Errorf("expected 0 Postgres user tables for pure JetStream work queue, got %d", pgTables)
-		}
-	}
 	return fmt.Sprintf(
-		"restate_deployments=%d jetstream_streams=%d durable_pull_consumers=%d pg_tables=%d binaries=api,worker",
-		deployments, jsAudit.ActiveStreams, jsAudit.DurablePullCount, pgTables,
+		"restate_deployments=%d jetstream_streams=%d durable_pull_consumers=%d binaries=api,worker",
+		deployments, jsAudit.ActiveStreams, jsAudit.DurablePullCount,
 	), nil
 }
 
@@ -859,7 +922,7 @@ func (h *harness) runW10(ctx context.Context) (string, error) {
 	return "race_tests=pass", nil
 }
 
-// realRuntimeOps implements RuntimeOps against real Go binaries, Restate Admin API, NATS JetStream, and Postgres.
+// realRuntimeOps implements RuntimeOps against real Go binaries, Restate Admin API, and NATS JetStream.
 type realRuntimeOps struct {
 	runCmd         func(ctx context.Context, dir, name string, args ...string) ([]byte, error)
 	startProc      func(ctx context.Context, dir, bin string, env []string) (ProcessHandle, error)
@@ -1122,26 +1185,6 @@ func (realRuntimeOps) InspectJetStream(ctx context.Context, natsURL string) (Jet
 		return JetStreamAudit{}, oops.In(errDomain).Wrapf(err, "list jetstream streams")
 	}
 	return audit, nil
-}
-
-func (realRuntimeOps) CountPostgresUserTables(ctx context.Context, databaseURL string) (int, error) {
-	conn, err := pgx.Connect(ctx, databaseURL)
-	if err != nil {
-		return 0, oops.In(errDomain).Wrapf(err, "connect postgres")
-	}
-	defer func() {
-		_ = conn.Close(ctx)
-	}()
-
-	var count int
-	err = conn.QueryRow(
-		ctx,
-		`SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'`,
-	).Scan(&count)
-	if err != nil {
-		return 0, oops.In(errDomain).Wrapf(err, "query public base tables")
-	}
-	return count, nil
 }
 
 func (r realRuntimeOps) RunRaceTests(ctx context.Context, workspaceDir string) error {
