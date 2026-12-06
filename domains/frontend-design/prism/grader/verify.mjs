@@ -536,8 +536,13 @@ async function main() {
         const transitionAllCount = await page.evaluate(() => {
           let count = 0;
           for (const el of document.querySelectorAll("*")) {
-            const tp = getComputedStyle(el).transitionProperty || "";
-            if (tp === "all") count++;
+            const style = getComputedStyle(el);
+            const props = (style.transitionProperty || "").split(",").map((p) => p.trim());
+            const durations = (style.transitionDuration || "").split(",").map((d) => parseFloat(d) || 0);
+            const hasActiveTransitionAll = props.some(
+              (p, idx) => p === "all" && (durations[idx] ?? durations[0] ?? 0) > 0
+            );
+            if (hasActiveTransitionAll) count++;
           }
           return count;
         });
