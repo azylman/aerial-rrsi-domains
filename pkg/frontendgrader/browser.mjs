@@ -198,3 +198,159 @@ export async function measureLongTasks(page, actionFn) {
     return window.__rrsiLongTasks || [];
   });
 }
+
+/**
+ * Install a React 19 Fiber commit probe via context.addInitScript BEFORE React boots.
+ * Wraps or defines window.__REACT_DEVTOOLS_GLOBAL_HOOK__ to count FunctionComponent
+ * commits while window.__rrsiRecordingRenders is true.
+ */
+export async function installReactRenderProbe(context) {
+  await context.addInitScript(() => {
+    window.__rrsiRecordingRenders = false;
+    window.__rrsiRenderCounts = new WeakMap();
+    window.__rrsiTotalCommits = 0;
+
+    function recordFiberTree(root) {
+      if (!window.__rrsiRecordingRenders || !root || !root.current) return;
+      window.__rrsiTotalCommits++;
+      const stack = [root.current];
+      while (stack.length > 0) {
+        const fiber = stack.pop();
+        if (!fiber) continue;
+        if (fiber.sibling) stack.push(fiber.sibling);
+        if (fiber.child) stack.push(fiber.child);
+
+        // FunctionComponent=0, ForwardRef=11, MemoComponent=14, SimpleMemoComponent=15
+        if (fiber.tag === 0 || fiber.tag === 11 || fiber.tag === 14 || fiber.tag === 15) {
+          const performedWork = (fiber.flags & 1) !== 0;
+          const hadDuration = typeof fiber.actualDuration === "number" && fiber.actualDuration > 0;
+          if ((performedWork || hadDuration) && fiber.type && (typeof fiber.type === "function" || typeof fiber.type === "object")) {
+            const prev = window.__rrsiRenderCounts.get(fiber.type) || 0;
+            window.__rrsiRenderCounts.set(fiber.type, prev + 1);
+          }
+        }
+      }
+    }
+
+    const existing = window.__REACT_DEVTOOLS_GLOBAL_HOOK__;
+    if (existing && typeof existing === "object") {
+      const origOnCommit = existing.onCommitFiberRoot;
+      existing.onCommitFiberRoot = function (id, root, ...rest) {
+        try {
+          recordFiberTree(root);
+        } catch {
+          // ignore probe errors
+        }
+        if (typeof origOnCommit === "function") {
+          return origOnCommit.call(this, id, root, ...rest);
+        }
+      };
+    } else {
+      window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+        supportsFiber: true,
+        renderers: new Map(),
+        inject: () => 1,
+        onCommitFiberRoot: (_id, root) => {
+          try {
+            recordFiberTree(root);
+          } catch {
+            // ignore probe errors
+          }
+        },
+        onCommitFiberUnmount: () => {},
+        onPostCommitFiberRoot: () => {},
+      };
+    }
+  });
+}
+
+/**
+ * Locate an untouched sibling DOM node via finderFnSource, resolve its nearest non-host
+ * FunctionComponent fiber, run actionFn while recording React commits and DOM mutations,
+ * and return { found, componentName, renders, mutations, totalCommits }.
+ */
+export async function locateComponentRenderCount(page, finderFnSource, actionFn) {
+  const fnStr = typeof finderFnSource === "function" ? finderFnSource.toString() : String(finderFnSource);
+  const setup = await page.evaluate((src) => {
+    const finder = new Function(`return (${src})();`);
+    const el = finder();
+    if (!el) return { found: false, componentName: null };
+
+    // Attach MutationObserver as a belt-and-suspenders check alongside Fiber commits
+    window.__rrsiSiblingMutations = 0;
+    window.__rrsiSiblingObs = new MutationObserver((list) => {
+      window.__rrsiSiblingMutations += list.length;
+    });
+    window.__rrsiSiblingObs.observe(el, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+    });
+
+    // Walk up DOM to find __reactFiber$*
+    let fiber = null;
+    let domCur = el;
+    while (domCur && !fiber) {
+      const key = Object.keys(domCur).find((k) => k.startsWith("__reactFiber$"));
+      if (key) {
+        fiber = domCur[key];
+        break;
+      }
+      domCur = domCur.parentElement;
+    }
+
+    // Collect FunctionComponent fibers up the return chain
+    const fnFibers = [];
+    let cur = fiber;
+    while (cur) {
+      if ((cur.tag === 0 || cur.tag === 11 || cur.tag === 14 || cur.tag === 15) && cur.type) {
+        fnFibers.push(cur);
+      }
+      cur = cur.return;
+    }
+
+    // Pick the nearest component wrapping this widget (stopping before App if deeper components exist)
+    const target = fnFibers[0] || null;
+    window.__rrsiTargetFiberType = target ? target.type : null;
+    const rawName =
+      target?.type?.displayName ||
+      target?.type?.name ||
+      target?.type?.type?.displayName ||
+      target?.type?.type?.name ||
+      "Anonymous";
+
+    window.__rrsiRenderCounts = new WeakMap();
+    window.__rrsiTotalCommits = 0;
+    window.__rrsiRecordingRenders = true;
+    return { found: true, componentName: rawName };
+  }, fnStr);
+
+  if (!setup.found) {
+    return { found: false, componentName: null, renders: 0, mutations: 0, totalCommits: 0 };
+  }
+
+  await actionFn();
+
+  const result = await page.evaluate(() => {
+    window.__rrsiRecordingRenders = false;
+    if (window.__rrsiSiblingObs) {
+      window.__rrsiSiblingObs.disconnect();
+      window.__rrsiSiblingObs = null;
+    }
+    const renders = window.__rrsiTargetFiberType
+      ? window.__rrsiRenderCounts.get(window.__rrsiTargetFiberType) || 0
+      : 0;
+    return {
+      renders,
+      mutations: window.__rrsiSiblingMutations || 0,
+      totalCommits: window.__rrsiTotalCommits || 0,
+    };
+  });
+
+  return {
+    found: true,
+    componentName: setup.componentName,
+    ...result,
+  };
+}

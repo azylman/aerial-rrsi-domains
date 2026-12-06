@@ -201,12 +201,40 @@ export function checkStoreCascadeRisk(workspaceDir) {
   for (const file of files) {
     const rel = path.relative(workspaceDir, file);
     const cleaned = stripComments(fs.readFileSync(file, "utf8"));
-    // Bare destructuring of a Zustand hook without a selector: `const { a, b } = useXxxStore()`
-    if (/const\s*\{[^}]+\}\s*=\s*use[A-Z][A-Za-z0-9_]*Store\s*\(\s*\)/.test(cleaned)) {
+
+    // Bare Zustand store call without a selector:
+    // `const { a, b } = useXxxStore()` OR `const store = useXxxStore()`
+    if (/\b(?:const|let|var)\s+(?:\{[^}]+\}|[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*use[A-Z][A-Za-z0-9_]*Store\s*\(\s*\)/.test(cleaned)) {
       findings.push({
         file: rel,
-        detail: "destructuring entire store without a selector causes full-tree re-renders",
+        detail: "calling store hook without a selector causes full-tree re-renders",
       });
+    }
+
+    // Non-theme createContext(...) used for live telemetry/playback state
+    const createCtxMatches = cleaned.matchAll(
+      /\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:React\.)?createContext\s*(?:<[^>]*>)?\s*\(/g
+    );
+    for (const m of createCtxMatches) {
+      const ctxName = m[1];
+      if (!/theme/i.test(ctxName)) {
+        findings.push({
+          file: rel,
+          detail: `createContext(${ctxName}) risks full-subtree re-render cascades for live state`,
+        });
+      }
+    }
+
+    // Non-theme useContext(...) consumption
+    const useCtxMatches = cleaned.matchAll(/\b(?:React\.)?useContext\s*\(\s*([A-Za-z_$][A-Za-z0-9_$.]*)\s*\)/g);
+    for (const m of useCtxMatches) {
+      const ctxName = m[1];
+      if (!/theme/i.test(ctxName)) {
+        findings.push({
+          file: rel,
+          detail: `useContext(${ctxName}) risks full-subtree re-render cascades for live state`,
+        });
+      }
     }
   }
   return findings;
