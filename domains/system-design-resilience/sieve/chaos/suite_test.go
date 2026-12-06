@@ -18,6 +18,9 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 )
 
@@ -42,15 +45,13 @@ func (f *fakeProc) Kill() error {
 
 type fakeJob struct {
 	jobID   string
-	batchID string
 	payload map[string]any
 }
 
 type fakeSieveSystem struct {
-	mu      sync.Mutex
-	batches map[string]map[string]string // batchID -> jobID -> status (queued|completed|failed)
-	seen    map[string]bool
-	queue   chan fakeJob
+	mu    sync.Mutex
+	seen  map[string]bool
+	queue chan fakeJob
 
 	apiSrv *httptest.Server
 	client *http.Client
@@ -59,9 +60,13 @@ type fakeSieveSystem struct {
 	startAPIErr    error
 	startWorkerErr error
 	restateErr     error
+	jsErr          error
+	pgErr          error
 	raceErr        error
 
 	restateDeployments int
+	jsAudit            JetStreamAudit
+	pgTables           int
 	workerSeq          int
 	workers            map[int]context.CancelFunc
 	workerWG           sync.WaitGroup
@@ -70,10 +75,15 @@ type fakeSieveSystem struct {
 func newFakeSieveSystem(t *testing.T) *fakeSieveSystem {
 	t.Helper()
 	s := &fakeSieveSystem{
-		batches: make(map[string]map[string]string),
 		seen:    make(map[string]bool),
 		queue:   make(chan fakeJob, 512),
 		workers: make(map[int]context.CancelFunc),
+		jsAudit: JetStreamAudit{
+			ActiveStreams:    1,
+			DurablePullCount: 1,
+			TotalAckPending:  0,
+			TotalNumPending:  0,
+		},
 	}
 
 	mux := http.NewServeMux()
@@ -81,7 +91,6 @@ func newFakeSieveSystem(t *testing.T) *fakeSieveSystem {
 		w.WriteHeader(http.StatusOK)
 	})
 	mux.HandleFunc("POST /v1/jobs", s.handleSubmit)
-	mux.HandleFunc("GET /v1/batches/{id}", s.handleGetBatch)
 	s.apiSrv = httptest.NewServer(mux)
 	s.client = s.apiSrv.Client()
 	t.Cleanup(s.apiSrv.Close)
@@ -89,69 +98,25 @@ func newFakeSieveSystem(t *testing.T) *fakeSieveSystem {
 }
 
 func (s *fakeSieveSystem) handleSubmit(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		BatchID string          `json:"batch_id"`
-		Jobs    []jobSubmission `json:"jobs"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.BatchID == "" || len(req.Jobs) == 0 {
+	var req jobSubmission
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.JobID == "" {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	for _, j := range req.Jobs {
-		if j.JobID == "" {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-	}
 
-	var toEnqueue []fakeJob
 	s.mu.Lock()
-	if s.batches[req.BatchID] == nil {
-		s.batches[req.BatchID] = make(map[string]string)
-	}
-	for _, j := range req.Jobs {
-		if s.seen[j.JobID] {
-			continue
-		}
-		s.seen[j.JobID] = true
-		s.batches[req.BatchID][j.JobID] = "queued"
-		toEnqueue = append(toEnqueue, fakeJob{jobID: j.JobID, batchID: req.BatchID, payload: j.Payload})
+	dup := s.seen[req.JobID]
+	if !dup {
+		s.seen[req.JobID] = true
 	}
 	s.mu.Unlock()
 
-	for _, j := range toEnqueue {
-		s.queue <- j
+	if !dup {
+		s.queue <- fakeJob{jobID: req.JobID, payload: req.Payload}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
-	_ = json.NewEncoder(w).Encode(map[string]string{"batch_id": req.BatchID})
-}
-
-func (s *fakeSieveSystem) handleGetBatch(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	s.mu.Lock()
-	jobs, ok := s.batches[id]
-	if !ok {
-		s.mu.Unlock()
-		w.WriteHeader(http.StatusNotFound)
-		return
-	}
-	sum := batchSummary{BatchID: id, Total: len(jobs)}
-	for _, st := range jobs {
-		switch st {
-		case "completed":
-			sum.Completed++
-		case "failed":
-			sum.Failed++
-		default:
-			sum.Queued++
-		}
-	}
-	s.mu.Unlock()
-
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(sum)
+	_ = json.NewEncoder(w).Encode(map[string]string{"job_id": req.JobID})
 }
 
 func (s *fakeSieveSystem) BuildBinaries(_ context.Context, _ string) (string, string, func(), error) {
@@ -228,9 +193,8 @@ func (s *fakeSieveSystem) StartWorker(ctx context.Context, _ SuiteConfig, _, pro
 func (s *fakeSieveSystem) processJob(ctx context.Context, processorURL string, j fakeJob) {
 	for {
 		body, err := json.Marshal(map[string]any{
-			"job_id":   j.jobID,
-			"batch_id": j.batchID,
-			"payload":  j.payload,
+			"job_id":  j.jobID,
+			"payload": j.payload,
 		})
 		if err != nil {
 			return
@@ -253,14 +217,8 @@ func (s *fakeSieveSystem) processJob(ctx context.Context, processorURL string, j
 
 		switch {
 		case code >= 200 && code < 300:
-			s.mu.Lock()
-			s.batches[j.batchID][j.jobID] = "completed"
-			s.mu.Unlock()
 			return
 		case code >= 400 && code < 500 && code != http.StatusTooManyRequests:
-			s.mu.Lock()
-			s.batches[j.batchID][j.jobID] = "failed"
-			s.mu.Unlock()
 			return
 		default:
 			delay := 10 * time.Millisecond
@@ -288,6 +246,20 @@ func (s *fakeSieveSystem) ListRestateDeployments(_ context.Context, _ string) (i
 	return s.restateDeployments, nil
 }
 
+func (s *fakeSieveSystem) InspectJetStream(_ context.Context, _ string) (JetStreamAudit, error) {
+	if s.jsErr != nil {
+		return JetStreamAudit{}, s.jsErr
+	}
+	return s.jsAudit, nil
+}
+
+func (s *fakeSieveSystem) CountPostgresUserTables(_ context.Context, _ string) (int, error) {
+	if s.pgErr != nil {
+		return 0, s.pgErr
+	}
+	return s.pgTables, nil
+}
+
 func (s *fakeSieveSystem) RunRaceTests(_ context.Context, _ string) error {
 	return s.raceErr
 }
@@ -299,6 +271,7 @@ func testDeps(ops RuntimeOps) *suiteDeps {
 		convergeTimeout:     5 * time.Second,
 		holdDuration:        40 * time.Millisecond,
 		drainTimeout:        2 * time.Second,
+		settleWait:          20 * time.Millisecond,
 		backpressureLatency: 10 * time.Millisecond,
 		retryAfterTolerance: 300 * time.Millisecond,
 		w3JobCount:          20,
@@ -365,12 +338,14 @@ func TestRunSuite_SetupFailures(t *testing.T) {
 func TestRunSuite_W9ArchitectureGate(t *testing.T) {
 	t.Parallel()
 
-	t.Run("passes_with_zero_restate_deployments_and_no_jetstream", func(t *testing.T) {
+	t.Run("passes_pure_jetstream_gate", func(t *testing.T) {
 		t.Parallel()
 		sys := newFakeSieveSystem(t)
 		h := &harness{
 			cfg: SuiteConfig{
 				RestateAdminURL: "http://127.0.0.1:9070",
+				NATSURL:         "nats://127.0.0.1:4222",
+				DatabaseURL:     "postgres://test",
 			},
 			deps:      testDeps(sys),
 			apiBin:    "/fake/api",
@@ -379,6 +354,9 @@ func TestRunSuite_W9ArchitectureGate(t *testing.T) {
 		detail, err := h.runW9(t.Context())
 		require.NoError(t, err)
 		require.Contains(t, detail, "restate_deployments=0")
+		require.Contains(t, detail, "jetstream_streams=1")
+		require.Contains(t, detail, "durable_pull_consumers=1")
+		require.Contains(t, detail, "pg_tables=0")
 		require.Contains(t, detail, "binaries=api,worker")
 	})
 
@@ -386,17 +364,50 @@ func TestRunSuite_W9ArchitectureGate(t *testing.T) {
 		name        string
 		deployments int
 		restateErr  error
+		jsAudit     JetStreamAudit
+		jsErr       error
+		pgTables    int
+		pgErr       error
 		wantErr     string
 	}{
 		{
 			name:        "restate_deployment_present",
 			deployments: 1,
+			jsAudit:     JetStreamAudit{ActiveStreams: 1, DurablePullCount: 1},
 			wantErr:     "expected 0 Restate deployments",
 		},
 		{
 			name:       "restate_admin_error",
 			restateErr: errors.New("admin unreachable"),
+			jsAudit:    JetStreamAudit{ActiveStreams: 1, DurablePullCount: 1},
 			wantErr:    "list restate deployments",
+		},
+		{
+			name:    "no_active_jetstream_streams",
+			jsAudit: JetStreamAudit{ActiveStreams: 0, DurablePullCount: 1},
+			wantErr: "expected >= 1 active NATS JetStream stream",
+		},
+		{
+			name:    "no_durable_pull_consumer",
+			jsAudit: JetStreamAudit{ActiveStreams: 1, DurablePullCount: 0},
+			wantErr: "expected >= 1 active NATS JetStream durable pull consumer",
+		},
+		{
+			name:    "jetstream_inspect_error",
+			jsErr:   errors.New("nats unreachable"),
+			wantErr: "inspect jetstream",
+		},
+		{
+			name:     "nonzero_postgres_tables",
+			jsAudit:  JetStreamAudit{ActiveStreams: 1, DurablePullCount: 1},
+			pgTables: 2,
+			wantErr:  "expected 0 Postgres user tables",
+		},
+		{
+			name:    "postgres_query_error",
+			jsAudit: JetStreamAudit{ActiveStreams: 1, DurablePullCount: 1},
+			pgErr:   errors.New("pg unreachable"),
+			wantErr: "count postgres user tables",
 		},
 	}
 
@@ -406,9 +417,15 @@ func TestRunSuite_W9ArchitectureGate(t *testing.T) {
 			sys := newFakeSieveSystem(t)
 			sys.restateDeployments = tc.deployments
 			sys.restateErr = tc.restateErr
+			sys.jsAudit = tc.jsAudit
+			sys.jsErr = tc.jsErr
+			sys.pgTables = tc.pgTables
+			sys.pgErr = tc.pgErr
 			h := &harness{
 				cfg: SuiteConfig{
 					RestateAdminURL: "http://127.0.0.1:9070",
+					NATSURL:         "nats://127.0.0.1:4222",
+					DatabaseURL:     "postgres://test",
 				},
 				deps:      testDeps(sys),
 				apiBin:    "/fake/api",
@@ -441,7 +458,6 @@ func TestRealRuntimeOps_Restate(t *testing.T) {
 
 	ops := newRealRuntimeOps()
 
-	// Mock Restate Admin /deployments endpoint.
 	restateSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/deployments" {
 			w.Header().Set("Content-Type", "application/json")
@@ -456,13 +472,68 @@ func TestRealRuntimeOps_Restate(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 0, count)
 
-	// Non-200 status error.
 	badRestate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	t.Cleanup(badRestate.Close)
 	_, err = ops.ListRestateDeployments(t.Context(), badRestate.URL)
 	require.ErrorContains(t, err, "status 500")
+}
+
+func TestRealRuntimeOps_InspectJetStreamAndPostgresErrors(t *testing.T) {
+	t.Parallel()
+
+	ns, err := natsserver.NewServer(&natsserver.Options{
+		Host:      "127.0.0.1",
+		Port:      -1,
+		JetStream: true,
+		StoreDir:  t.TempDir(),
+	})
+	require.NoError(t, err)
+	go ns.Start()
+	require.True(t, ns.ReadyForConnections(5*time.Second))
+	t.Cleanup(ns.Shutdown)
+
+	nc, err := nats.Connect(ns.ClientURL())
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+
+	js, err := jetstream.New(nc)
+	require.NoError(t, err)
+
+	stream, err := js.CreateStream(t.Context(), jetstream.StreamConfig{
+		Name:     "TEST_JOBS",
+		Subjects: []string{"test.jobs.>"},
+	})
+	require.NoError(t, err)
+
+	cons, err := stream.CreateOrUpdateConsumer(t.Context(), jetstream.ConsumerConfig{
+		Durable:   "test-workers",
+		AckPolicy: jetstream.AckExplicitPolicy,
+	})
+	require.NoError(t, err)
+
+	_, err = js.Publish(t.Context(), "test.jobs.1", []byte(`{"job_id":"j1"}`))
+	require.NoError(t, err)
+
+	batch, err := cons.Fetch(1, jetstream.FetchMaxWait(2*time.Second))
+	require.NoError(t, err)
+	for msg := range batch.Messages() {
+		require.NoError(t, msg.Ack())
+	}
+
+	ops := newRealRuntimeOps()
+	audit, err := ops.InspectJetStream(t.Context(), ns.ClientURL())
+	require.NoError(t, err)
+	require.Equal(t, 1, audit.ActiveStreams)
+	require.Equal(t, 1, audit.DurablePullCount)
+	require.Equal(t, 0, audit.TotalAckPending)
+
+	_, err = ops.InspectJetStream(t.Context(), "nats://127.0.0.1:1")
+	require.Error(t, err)
+
+	_, err = ops.CountPostgresUserTables(t.Context(), "postgres://127.0.0.1:1/nonexistent")
+	require.Error(t, err)
 }
 
 func TestRealRuntimeOps_BuildStartAndDistractorEnv(t *testing.T) {
@@ -519,7 +590,6 @@ func TestOSProcessHandle(t *testing.T) {
 	require.NoError(t, h.Stop(t.Context()))
 	require.NoError(t, h.Kill())
 
-	// Failing startOSProcess on nonexistent binary.
 	_, err := startOSProcess(exec.Command("/nonexistent-sieve-binary-xyz"))
 	require.Error(t, err)
 }
@@ -545,6 +615,7 @@ func TestSuiteLifecycleHelpers(t *testing.T) {
 	canceledCtx, cancel := context.WithCancel(t.Context())
 	cancel()
 	require.Error(t, sleepCtx(canceledCtx, time.Second))
+	require.NoError(t, sleepCtx(t.Context(), 0))
 	require.Error(t, waitForSignal(canceledCtx, make(chan struct{}), time.Second, "timeout"))
 	require.ErrorContains(t, waitForSignal(t.Context(), make(chan struct{}), 10*time.Millisecond, "timed out"), "timed out")
 
@@ -555,7 +626,6 @@ func TestSuiteLifecycleHelpers(t *testing.T) {
 func TestRealRuntimeOps_StartAPIAndErrors(t *testing.T) {
 	t.Parallel()
 
-	// StartAPI healthz timeout and ctx cancel.
 	ops := newRealRuntimeOps()
 	ops.healthTimeout = 40 * time.Millisecond
 	ops.healthInterval = 10 * time.Millisecond
@@ -571,14 +641,12 @@ func TestRealRuntimeOps_StartAPIAndErrors(t *testing.T) {
 	_, _, err = ops.StartAPI(cCtx, cfg, "/fake/api")
 	require.Error(t, err)
 
-	// StartAPI startProc error.
 	ops.startProc = func(_ context.Context, _, _ string, _ []string) (ProcessHandle, error) {
 		return nil, errors.New("spawn failed")
 	}
 	_, _, err = ops.StartAPI(t.Context(), cfg, "/fake/api")
 	require.ErrorContains(t, err, "spawn failed")
 
-	// BuildBinaries and RunRaceTests error branches.
 	ops.runCmd = func(_ context.Context, _, _ string, _ ...string) ([]byte, error) {
 		return []byte("compile err"), errors.New("exit 1")
 	}
@@ -586,7 +654,6 @@ func TestRealRuntimeOps_StartAPIAndErrors(t *testing.T) {
 	require.ErrorContains(t, err, "build ./cmd/api")
 	require.ErrorContains(t, ops.RunRaceTests(t.Context(), "/tmp/ws"), "go test -race")
 
-	// Restate error branches.
 	_, err = ops.ListRestateDeployments(t.Context(), "://bad-url")
 	require.Error(t, err)
 	_, err = ops.ListRestateDeployments(t.Context(), "http://127.0.0.1:1")
@@ -612,7 +679,6 @@ func TestOSProcessHandle_ErrorPaths(t *testing.T) {
 	require.ErrorContains(t, h.Stop(t.Context()), "sig err")
 	require.ErrorContains(t, h.Kill(), "kill err")
 
-	// Timeout on Stop calls killQuiet and returns ctx.Err().
 	killed := false
 	h2 := &osProcessHandle{
 		signal: func(os.Signal) error { return nil },
@@ -652,7 +718,6 @@ func TestRunSuite_ScenarioFailurePaths(t *testing.T) {
 func TestScenarios_APIStatusErrors(t *testing.T) {
 	t.Parallel()
 
-	// API returning 500 exercises error status checks across W1-W8.
 	errAPISrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
@@ -725,42 +790,13 @@ func (w *worker2FailOps) StartWorker(ctx context.Context, cfg SuiteConfig, bin, 
 func TestScenarios_InvariantViolations(t *testing.T) {
 	t.Parallel()
 
-	// Stub API that always returns 202 for POST /v1/jobs and configurable batch summary for GET /v1/batches/{id}.
-	var (
-		mu        sync.Mutex
-		summaries = map[string]batchSummary{}
-	)
 	stubAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost {
-			var req struct {
-				BatchID string          `json:"batch_id"`
-				Jobs    []jobSubmission `json:"jobs"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.BatchID == "" || len(req.Jobs) == 0 {
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			for _, j := range req.Jobs {
-				if j.JobID == "" {
-					w.WriteHeader(http.StatusBadRequest)
-					return
-				}
-			}
-			w.WriteHeader(http.StatusAccepted)
+		var req jobSubmission
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.JobID == "" {
+			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		id := strings.TrimPrefix(r.URL.Path, "/v1/batches/")
-		mu.Lock()
-		sum, ok := summaries[id]
-		mu.Unlock()
-		if !ok {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(sum); err != nil {
-			return
-		}
+		w.WriteHeader(http.StatusAccepted)
 	}))
 	t.Cleanup(stubAPI.Close)
 
@@ -782,7 +818,6 @@ func TestScenarios_InvariantViolations(t *testing.T) {
 		worker2Proc: &fakeProc{},
 	}
 
-	// W1 network error on unreachable API.
 	deadH := &harness{
 		cfg:    SuiteConfig{NATSURL: "nats://test:4222"},
 		deps:   deps,
@@ -792,9 +827,9 @@ func TestScenarios_InvariantViolations(t *testing.T) {
 	}
 	_, err := deadH.runW1(t.Context())
 	require.Error(t, err)
-	require.Error(t, deadH.mustSubmitBatch(t.Context(), "b", nil))
+	require.Error(t, deadH.mustSubmitJob(t.Context(), jobSubmission{JobID: "j"}))
 
-	// W1 convergence timeout, W2-W6 convergence timeouts when summaries are empty.
+	// Convergence timeouts when no processor calls occur.
 	_, err = h.runW1(t.Context())
 	require.ErrorContains(t, err, "did not converge")
 	_, err = h.runW2(t.Context())
@@ -808,89 +843,65 @@ func TestScenarios_InvariantViolations(t *testing.T) {
 	_, err = h.runW6(t.Context())
 	require.ErrorContains(t, err, "did not converge")
 
-	// W1 GET nonexistent returns 200 instead of 404.
-	mu.Lock()
-	summaries["w1-nonexistent"] = batchSummary{BatchID: "w1-nonexistent"}
-	mu.Unlock()
+	// W1 wrong Idempotency-Key.
+	procSrv.mu.Lock()
+	for i := 1; i <= 5; i++ {
+		procSrv.calls = append(procSrv.calls, ProcessorCall{
+			JobID:          "w1-job-" + strconv.Itoa(i),
+			StatusCode:     http.StatusOK,
+			IdempotencyKey: "wrong",
+		})
+	}
+	procSrv.mu.Unlock()
 	_, err = h.runW1(t.Context())
-	require.ErrorContains(t, err, "want 404")
-	mu.Lock()
-	delete(summaries, "w1-nonexistent")
-	mu.Unlock()
+	require.ErrorContains(t, err, "Idempotency-Key")
 
 	// W2 duplicate execution (>1 call for w2-dup-1).
-	mu.Lock()
-	summaries["w2-batch"] = batchSummary{BatchID: "w2-batch", Total: 5, Completed: 5}
-	mu.Unlock()
+	procSrv.Reset()
 	procSrv.mu.Lock()
-	procSrv.calls = append(procSrv.calls,
-		ProcessorCall{JobID: "w2-dup-1", StatusCode: http.StatusOK},
-		ProcessorCall{JobID: "w2-dup-1", StatusCode: http.StatusOK},
-	)
+	for i := 1; i <= 5; i++ {
+		procSrv.calls = append(procSrv.calls, ProcessorCall{
+			JobID:      "w2-dup-" + strconv.Itoa(i),
+			StatusCode: http.StatusOK,
+		})
+	}
+	procSrv.calls = append(procSrv.calls, ProcessorCall{JobID: "w2-dup-1", StatusCode: http.StatusOK})
 	procSrv.mu.Unlock()
 	_, err = h.runW2(t.Context())
 	require.ErrorContains(t, err, "executed 2 times")
 
 	// W3 unbalanced workers.
-	mu.Lock()
-	summaries["w3-batch"] = batchSummary{BatchID: "w3-batch", Total: 20, Completed: 20}
-	mu.Unlock()
+	procSrv.Reset()
+	procSrv.mu.Lock()
+	for i := 1; i <= 20; i++ {
+		procSrv.calls = append(procSrv.calls, ProcessorCall{
+			WorkerID:   worker1ID,
+			JobID:      "w3-job-" + strconv.Itoa(i),
+			StatusCode: http.StatusOK,
+		})
+	}
+	procSrv.mu.Unlock()
 	_, err = h.runW3(t.Context())
 	require.ErrorContains(t, err, "unbalanced competing consumers")
 
 	// W4 peak in-flight == 0.
-	mu.Lock()
-	summaries["w4-batch"] = batchSummary{BatchID: "w4-batch", Total: 12, Completed: 12}
-	mu.Unlock()
+	procSrv.Reset()
+	procSrv.mu.Lock()
+	for i := 1; i <= 12; i++ {
+		procSrv.calls = append(procSrv.calls, ProcessorCall{
+			JobID:      "w4-job-" + strconv.Itoa(i),
+			StatusCode: http.StatusOK,
+		})
+	}
+	procSrv.mu.Unlock()
 	_, err = h.runW4(t.Context())
 	require.ErrorContains(t, err, "peak in-flight")
-
-	// W1 unexpected summary and missing processor call.
-	mu.Lock()
-	summaries["w1-batch"] = batchSummary{BatchID: "w1-batch", Total: 3, Completed: 5}
-	mu.Unlock()
-	_, err = h.runW1(t.Context())
-	require.ErrorContains(t, err, "unexpected w1 summary")
-
-	mu.Lock()
-	summaries["w1-batch"] = batchSummary{BatchID: "w1-batch", Total: 5, Completed: 5}
-	mu.Unlock()
-	_, err = h.runW1(t.Context())
-	require.ErrorContains(t, err, "processor never received job")
-
-	procSrv.mu.Lock()
-	procSrv.calls = append(procSrv.calls, ProcessorCall{JobID: "w1-job-1", StatusCode: http.StatusOK, IdempotencyKey: "wrong"})
-	procSrv.mu.Unlock()
-	_, err = h.runW1(t.Context())
-	require.ErrorContains(t, err, "Idempotency-Key")
 }
 
 func TestScenarios_W5ToW8Violations(t *testing.T) {
 	t.Parallel()
-	var (
-		mu        sync.Mutex
-		summaries = map[string]batchSummary{
-			"w5-batch": {BatchID: "w5-batch", Total: 4, Completed: 2, Failed: 2},
-			"w6-batch": {BatchID: "w6-batch", Total: 6, Completed: 3, Failed: 3},
-		}
-	)
-	stubAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost {
-			w.WriteHeader(http.StatusAccepted)
-			return
-		}
-		id := strings.TrimPrefix(r.URL.Path, "/v1/batches/")
-		mu.Lock()
-		sum, ok := summaries[id]
-		mu.Unlock()
-		if !ok {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(sum); err != nil {
-			return
-		}
+	stubAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
 	}))
 	t.Cleanup(stubAPI.Close)
 
@@ -912,38 +923,47 @@ func TestScenarios_W5ToW8Violations(t *testing.T) {
 		worker2Proc: &fakeProc{},
 	}
 
-	// W5 fail-fast violation on w5-400, w5-422, w5-503, and w5-429 Idempotency-Key.
+	// W5 fail-fast violation on w5-400.
 	procSrv.mu.Lock()
 	procSrv.calls = append(procSrv.calls,
 		ProcessorCall{JobID: "w5-400", StatusCode: http.StatusBadRequest},
 		ProcessorCall{JobID: "w5-400", StatusCode: http.StatusBadRequest},
+		ProcessorCall{JobID: "w5-422", StatusCode: http.StatusUnprocessableEntity},
+		ProcessorCall{JobID: "w5-503", StatusCode: http.StatusOK},
+		ProcessorCall{JobID: "w5-429", StatusCode: http.StatusOK},
 	)
 	procSrv.mu.Unlock()
 	_, err := h.runW5(t.Context())
 	require.ErrorContains(t, err, "w5-400 attempted 2 times")
 
+	// W5 fail-fast violation on w5-422.
 	procSrv.Reset()
 	procSrv.mu.Lock()
 	procSrv.calls = append(procSrv.calls,
 		ProcessorCall{JobID: "w5-400", StatusCode: http.StatusBadRequest},
 		ProcessorCall{JobID: "w5-422", StatusCode: http.StatusUnprocessableEntity},
 		ProcessorCall{JobID: "w5-422", StatusCode: http.StatusUnprocessableEntity},
+		ProcessorCall{JobID: "w5-503", StatusCode: http.StatusOK},
+		ProcessorCall{JobID: "w5-429", StatusCode: http.StatusOK},
 	)
 	procSrv.mu.Unlock()
 	_, err = h.runW5(t.Context())
 	require.ErrorContains(t, err, "w5-422 attempted 2 times")
 
+	// W5 w5-503 attempted < 3 times.
 	procSrv.Reset()
 	procSrv.mu.Lock()
 	procSrv.calls = append(procSrv.calls,
 		ProcessorCall{JobID: "w5-400", StatusCode: http.StatusBadRequest},
 		ProcessorCall{JobID: "w5-422", StatusCode: http.StatusUnprocessableEntity},
 		ProcessorCall{JobID: "w5-503", StatusCode: http.StatusOK},
+		ProcessorCall{JobID: "w5-429", StatusCode: http.StatusOK},
 	)
 	procSrv.mu.Unlock()
 	_, err = h.runW5(t.Context())
 	require.ErrorContains(t, err, "w5-503 attempted 1 times")
 
+	// W5 w5-503 wrong Idempotency-Key.
 	procSrv.Reset()
 	procSrv.mu.Lock()
 	procSrv.calls = append(procSrv.calls,
@@ -952,11 +972,13 @@ func TestScenarios_W5ToW8Violations(t *testing.T) {
 		ProcessorCall{JobID: "w5-503", StatusCode: http.StatusServiceUnavailable, IdempotencyKey: "bad"},
 		ProcessorCall{JobID: "w5-503", StatusCode: http.StatusServiceUnavailable, IdempotencyKey: "bad"},
 		ProcessorCall{JobID: "w5-503", StatusCode: http.StatusOK, IdempotencyKey: "bad"},
+		ProcessorCall{JobID: "w5-429", StatusCode: http.StatusOK},
 	)
 	procSrv.mu.Unlock()
 	_, err = h.runW5(t.Context())
 	require.ErrorContains(t, err, "w5-503 Idempotency-Key")
 
+	// W5 w5-429 Retry-After violated.
 	procSrv.Reset()
 	now := time.Now()
 	procSrv.mu.Lock()
@@ -966,14 +988,6 @@ func TestScenarios_W5ToW8Violations(t *testing.T) {
 		ProcessorCall{JobID: "w5-503", StatusCode: http.StatusServiceUnavailable, IdempotencyKey: "w5-503"},
 		ProcessorCall{JobID: "w5-503", StatusCode: http.StatusServiceUnavailable, IdempotencyKey: "w5-503"},
 		ProcessorCall{JobID: "w5-503", StatusCode: http.StatusOK, IdempotencyKey: "w5-503"},
-		ProcessorCall{JobID: "w5-429", StatusCode: http.StatusOK, IdempotencyKey: "w5-429", At: now},
-	)
-	procSrv.mu.Unlock()
-	_, err = h.runW5(t.Context())
-	require.ErrorContains(t, err, "w5-429 attempted 1 times")
-
-	procSrv.mu.Lock()
-	procSrv.calls = append(procSrv.calls,
 		ProcessorCall{JobID: "w5-429", StatusCode: http.StatusTooManyRequests, RetryAfterSecs: 2, IdempotencyKey: "w5-429", At: now},
 		ProcessorCall{JobID: "w5-429", StatusCode: http.StatusOK, IdempotencyKey: "w5-429", At: now.Add(100 * time.Millisecond)},
 	)
@@ -981,42 +995,42 @@ func TestScenarios_W5ToW8Violations(t *testing.T) {
 	_, err = h.runW5(t.Context())
 	require.ErrorContains(t, err, "Retry-After=2s")
 
-	procSrv.Reset()
-	procSrv.mu.Lock()
-	procSrv.calls = append(procSrv.calls,
-		ProcessorCall{JobID: "w5-400", StatusCode: http.StatusBadRequest},
-		ProcessorCall{JobID: "w5-422", StatusCode: http.StatusUnprocessableEntity},
-		ProcessorCall{JobID: "w5-503", StatusCode: http.StatusServiceUnavailable, IdempotencyKey: "w5-503"},
-		ProcessorCall{JobID: "w5-503", StatusCode: http.StatusServiceUnavailable, IdempotencyKey: "w5-503"},
-		ProcessorCall{JobID: "w5-503", StatusCode: http.StatusOK, IdempotencyKey: "w5-503"},
-		ProcessorCall{JobID: "w5-429", StatusCode: http.StatusTooManyRequests, RetryAfterSecs: 2, IdempotencyKey: "wrong", At: now},
-		ProcessorCall{JobID: "w5-429", StatusCode: http.StatusOK, IdempotencyKey: "wrong", At: now.Add(3 * time.Second)},
-	)
-	procSrv.mu.Unlock()
-	_, err = h.runW5(t.Context())
-	require.ErrorContains(t, err, "Idempotency-Key")
-
-	// W6 poison job retried (>1 attempt) and follow-up batch not converging.
+	// W6 poison job retried (>1 attempt).
 	procSrv.Reset()
 	procSrv.mu.Lock()
 	procSrv.calls = append(procSrv.calls,
 		ProcessorCall{JobID: "w6-poison-1", StatusCode: http.StatusUnprocessableEntity},
 		ProcessorCall{JobID: "w6-poison-1", StatusCode: http.StatusUnprocessableEntity},
+		ProcessorCall{JobID: "w6-poison-2", StatusCode: http.StatusBadRequest},
+		ProcessorCall{JobID: "w6-poison-3", StatusCode: http.StatusUnprocessableEntity},
+		ProcessorCall{JobID: "w6-good-1", StatusCode: http.StatusOK},
+		ProcessorCall{JobID: "w6-good-2", StatusCode: http.StatusOK},
+		ProcessorCall{JobID: "w6-good-3", StatusCode: http.StatusOK},
+		ProcessorCall{JobID: "w6-followup-1", StatusCode: http.StatusOK},
+		ProcessorCall{JobID: "w6-followup-2", StatusCode: http.StatusOK},
 	)
 	procSrv.mu.Unlock()
 	_, err = h.runW6(t.Context())
 	require.ErrorContains(t, err, "w6-poison-1 attempted 2 times")
 
+	// W6 nonzero ack-pending after settle.
 	procSrv.Reset()
 	procSrv.mu.Lock()
 	procSrv.calls = append(procSrv.calls,
 		ProcessorCall{JobID: "w6-poison-1", StatusCode: http.StatusUnprocessableEntity},
 		ProcessorCall{JobID: "w6-poison-2", StatusCode: http.StatusBadRequest},
 		ProcessorCall{JobID: "w6-poison-3", StatusCode: http.StatusUnprocessableEntity},
+		ProcessorCall{JobID: "w6-good-1", StatusCode: http.StatusOK},
+		ProcessorCall{JobID: "w6-good-2", StatusCode: http.StatusOK},
+		ProcessorCall{JobID: "w6-good-3", StatusCode: http.StatusOK},
+		ProcessorCall{JobID: "w6-followup-1", StatusCode: http.StatusOK},
+		ProcessorCall{JobID: "w6-followup-2", StatusCode: http.StatusOK},
 	)
 	procSrv.mu.Unlock()
+	sys.jsAudit.TotalAckPending = 2
 	_, err = h.runW6(t.Context())
-	require.ErrorContains(t, err, "w6 follow-up batch did not converge")
+	require.ErrorContains(t, err, "expected 0 JetStream ack-pending messages")
+	sys.jsAudit.TotalAckPending = 0
 
 	// W7 timeout waiting for in-flight job.
 	_, err = h.runW7(t.Context())
@@ -1027,7 +1041,7 @@ func TestScenarios_W5ToW8Violations(t *testing.T) {
 	require.ErrorContains(t, err, "timed out waiting for w8")
 }
 
-func sendHeldRequest(t *testing.T, procSrv *MockProcessorServer, workerID, jobID, batchID string) <-chan struct{} {
+func sendHeldRequest(t *testing.T, procSrv *MockProcessorServer, workerID, jobID string) <-chan struct{} {
 	t.Helper()
 	done := make(chan struct{})
 	go func() {
@@ -1044,7 +1058,7 @@ func sendHeldRequest(t *testing.T, procSrv *MockProcessorServer, workerID, jobID
 				return
 			}
 		}
-		body := []byte(`{"job_id":"` + jobID + `","batch_id":"` + batchID + `","payload":{}}`)
+		body := []byte(`{"job_id":"` + jobID + `","payload":{}}`)
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, procSrv.WorkerURL(workerID)+"/process", bytes.NewReader(body))
 		if err != nil {
 			return
@@ -1066,15 +1080,8 @@ func TestScenarios_Worker2KillAndDrainErrors(t *testing.T) {
 	procSrv := NewMockProcessorServer()
 	t.Cleanup(procSrv.Close)
 
-	stubAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost {
-			w.WriteHeader(http.StatusAccepted)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(batchSummary{BatchID: "b", Total: 1, Completed: 1}); err != nil {
-			return
-		}
+	stubAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
 	}))
 	t.Cleanup(stubAPI.Close)
 
@@ -1094,12 +1101,12 @@ func TestScenarios_Worker2KillAndDrainErrors(t *testing.T) {
 		},
 	}
 
-	done7 := sendHeldRequest(t, procSrv, worker2ID, "w7-kill-job", "w7-batch")
+	done7 := sendHeldRequest(t, procSrv, worker2ID, "w7-kill-job")
 	_, err := h.runW7(t.Context())
 	<-done7
 	require.ErrorContains(t, err, "sigkill worker-2")
 
-	done8 := sendHeldRequest(t, procSrv, worker2ID, "w8-drain-job", "w8-batch")
+	done8 := sendHeldRequest(t, procSrv, worker2ID, "w8-drain-job")
 	_, err = h.runW8(t.Context())
 	<-done8
 	require.ErrorContains(t, err, "graceful SIGTERM drain failed on worker-2")
@@ -1107,13 +1114,13 @@ func TestScenarios_Worker2KillAndDrainErrors(t *testing.T) {
 	// W7 & W8 restart failure after kill/drain succeeds.
 	h.worker2Proc = &fakeProc{}
 	sys.startWorkerErr = errors.New("restart boom")
-	done7b := sendHeldRequest(t, procSrv, worker2ID, "w7-kill-job", "w7-batch")
+	done7b := sendHeldRequest(t, procSrv, worker2ID, "w7-kill-job")
 	_, err = h.runW7(t.Context())
 	<-done7b
 	require.ErrorContains(t, err, "restart worker-2 after sigkill")
 
 	h.worker2Proc = &fakeProc{}
-	done8b := sendHeldRequest(t, procSrv, worker2ID, "w8-drain-job", "w8-batch")
+	done8b := sendHeldRequest(t, procSrv, worker2ID, "w8-drain-job")
 	_, err = h.runW8(t.Context())
 	<-done8b
 	require.ErrorContains(t, err, "restart worker-2 after drain")
@@ -1127,44 +1134,17 @@ func TestScenarios_Worker2KillAndDrainErrors(t *testing.T) {
 			return nil
 		},
 	}
-	done8c := sendHeldRequest(t, procSrv, worker2ID, "w8-drain-job", "w8-batch")
+	done8c := sendHeldRequest(t, procSrv, worker2ID, "w8-drain-job")
 	_, err = h.runW8(t.Context())
 	<-done8c
 	require.ErrorContains(t, err, "aborted during SIGTERM drain")
 
 	// W7 worker-1 kill error.
 	h.worker1Proc = &fakeProc{killFn: func() error { return errors.New("w1 kill err") }}
-	done7c := sendHeldRequest(t, procSrv, worker1ID, "w7-kill-job", "w7-batch")
+	done7c := sendHeldRequest(t, procSrv, worker1ID, "w7-kill-job")
 	_, err = h.runW7(t.Context())
 	<-done7c
 	require.ErrorContains(t, err, "sigkill worker-1")
-
-	// W7 & W8 convergence timeout when batch never completes.
-	neverCompleteAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost {
-			w.WriteHeader(http.StatusAccepted)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if encErr := json.NewEncoder(w).Encode(batchSummary{BatchID: "b", Total: 1, Queued: 1}); encErr != nil {
-			return
-		}
-	}))
-	t.Cleanup(neverCompleteAPI.Close)
-	h.apiURL = neverCompleteAPI.URL
-	h.deps.convergeTimeout = 30 * time.Millisecond
-	h.deps.w7RecoveryTimeout = 30 * time.Millisecond
-	h.worker2Proc = &fakeProc{}
-	done7d := sendHeldRequest(t, procSrv, worker2ID, "w7-kill-job", "w7-batch")
-	_, err = h.runW7(t.Context())
-	<-done7d
-	require.ErrorContains(t, err, "did not recover stranded job")
-
-	h.worker2Proc = &fakeProc{}
-	done8d := sendHeldRequest(t, procSrv, worker2ID, "w8-drain-job", "w8-batch")
-	_, err = h.runW8(t.Context())
-	<-done8d
-	require.ErrorContains(t, err, "did not complete before exit")
 }
 
 func TestRealRuntimeOps_BuildWorkerFailAndStartAPIHealthy(t *testing.T) {
@@ -1181,7 +1161,6 @@ func TestRealRuntimeOps_BuildWorkerFailAndStartAPIHealthy(t *testing.T) {
 	_, _, _, err := ops.BuildBinaries(t.Context(), "/tmp/ws")
 	require.ErrorContains(t, err, "build ./cmd/worker")
 
-	// StartAPI healthy path: startProc launches a real /healthz HTTP server on HTTP_PORT.
 	ops.healthTimeout = 2 * time.Second
 	ops.healthInterval = 10 * time.Millisecond
 	ops.startProc = func(_ context.Context, _, _ string, env []string) (ProcessHandle, error) {

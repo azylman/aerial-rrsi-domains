@@ -16,6 +16,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/samber/oops"
 
 	"github.com/azylman/aerial-rrsi-domains/pkg/grade"
@@ -60,12 +63,22 @@ type ProcessHandle interface {
 	Kill() error
 }
 
-// RuntimeOps abstracts process management and Restate admin checks for testing.
+// JetStreamAudit summarizes active NATS JetStream streams and durable pull consumers.
+type JetStreamAudit struct {
+	ActiveStreams    int
+	DurablePullCount int
+	TotalAckPending  int
+	TotalNumPending  uint64
+}
+
+// RuntimeOps abstracts process management, Restate, JetStream, and Postgres checks for testing.
 type RuntimeOps interface {
 	BuildBinaries(ctx context.Context, workspaceDir string) (apiBin, workerBin string, cleanup func(), err error)
 	StartAPI(ctx context.Context, cfg SuiteConfig, bin string) (baseURL string, proc ProcessHandle, err error)
 	StartWorker(ctx context.Context, cfg SuiteConfig, bin, processorURL string) (ProcessHandle, error)
 	ListRestateDeployments(ctx context.Context, adminURL string) (int, error)
+	InspectJetStream(ctx context.Context, natsURL string) (JetStreamAudit, error)
+	CountPostgresUserTables(ctx context.Context, databaseURL string) (int, error)
 	RunRaceTests(ctx context.Context, workspaceDir string) error
 }
 
@@ -76,6 +89,7 @@ type suiteDeps struct {
 	w7RecoveryTimeout   time.Duration
 	holdDuration        time.Duration
 	drainTimeout        time.Duration
+	settleWait          time.Duration
 	backpressureLatency time.Duration
 	retryAfterTolerance time.Duration
 	w3JobCount          int
@@ -90,6 +104,7 @@ func defaultSuiteDeps() *suiteDeps {
 		w7RecoveryTimeout:   60 * time.Second,
 		holdDuration:        1500 * time.Millisecond,
 		drainTimeout:        5 * time.Second,
+		settleWait:          500 * time.Millisecond,
 		backpressureLatency: 400 * time.Millisecond,
 		retryAfterTolerance: 300 * time.Millisecond,
 		w3JobCount:          200,
@@ -100,14 +115,6 @@ func defaultSuiteDeps() *suiteDeps {
 type jobSubmission struct {
 	JobID   string         `json:"job_id"`
 	Payload map[string]any `json:"payload"`
-}
-
-type batchSummary struct {
-	BatchID   string `json:"batch_id"`
-	Total     int    `json:"total"`
-	Queued    int    `json:"queued"`
-	Completed int    `json:"completed"`
-	Failed    int    `json:"failed"`
 }
 
 type harness struct {
@@ -158,7 +165,7 @@ func (h *harness) executeAll(ctx context.Context, suiteStart time.Time) SuiteRep
 		fn   func(context.Context) (string, error)
 	}
 	defs := []scenarioDef{
-		{"W1", "happy_path_batch_submit_and_summary", h.runW1},
+		{"W1", "happy_path_job_submit_and_process", h.runW1},
 		{"W2", "concurrent_duplicate_job_id_dedup", h.runW2},
 		{"W3", "competing_consumer_scaling", h.runW3},
 		{"W4", "backpressure_bounded_concurrency", h.runW4},
@@ -270,17 +277,6 @@ func (h *harness) close(ctx context.Context) {
 	}
 }
 
-func (h *harness) mustSubmitBatch(ctx context.Context, batchID string, jobs []jobSubmission) error {
-	code, err := h.submitBatch(ctx, batchID, jobs)
-	if err != nil {
-		return err
-	}
-	if code != http.StatusAccepted {
-		return oops.In(errDomain).Errorf("POST /v1/jobs (%s) returned %d, want 202", batchID, code)
-	}
-	return nil
-}
-
 func (h *harness) submitRawJSON(ctx context.Context, raw []byte) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.apiURL+"/v1/jobs", bytes.NewReader(raw))
 	if err != nil {
@@ -298,15 +294,48 @@ func (h *harness) submitRawJSON(ctx context.Context, raw []byte) (int, error) {
 	return resp.StatusCode, nil
 }
 
-func (h *harness) submitBatch(ctx context.Context, batchID string, jobs []jobSubmission) (int, error) {
-	payload, err := json.Marshal(map[string]any{
-		"batch_id": batchID,
-		"jobs":     jobs,
-	})
+func (h *harness) submitJob(ctx context.Context, job jobSubmission) (int, error) {
+	payload, err := json.Marshal(job)
 	if err != nil {
-		return 0, oops.In(errDomain).Wrapf(err, "marshal submit batch")
+		return 0, oops.In(errDomain).Wrapf(err, "marshal submit job")
 	}
 	return h.submitRawJSON(ctx, payload)
+}
+
+func (h *harness) mustSubmitJob(ctx context.Context, job jobSubmission) error {
+	code, err := h.submitJob(ctx, job)
+	if err != nil {
+		return err
+	}
+	if code != http.StatusAccepted {
+		return oops.In(errDomain).Errorf("POST /v1/jobs (%s) returned %d, want 202", job.JobID, code)
+	}
+	return nil
+}
+
+func (h *harness) submitJobsConcurrent(ctx context.Context, jobs []jobSubmission, concurrency int) error {
+	if concurrency <= 0 {
+		concurrency = 16
+	}
+	sem := make(chan struct{}, concurrency)
+	errCh := make(chan error, len(jobs))
+	var wg sync.WaitGroup
+	for _, j := range jobs {
+		job := j
+		sem <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-sem }()
+			if err := h.mustSubmitJob(ctx, job); err != nil {
+				errCh <- err
+			}
+		})
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		return err
+	}
+	return nil
 }
 
 func getJSON(ctx context.Context, client *http.Client, url string, dst any) (int, error) {
@@ -331,12 +360,6 @@ func getJSON(ctx context.Context, client *http.Client, url string, dst any) (int
 	return resp.StatusCode, nil
 }
 
-func (h *harness) getBatch(ctx context.Context, batchID string) (batchSummary, int, error) {
-	var out batchSummary
-	code, err := getJSON(ctx, h.client, h.apiURL+"/v1/batches/"+batchID, &out)
-	return out, code, err
-}
-
 func (h *harness) waitUntil(ctx context.Context, timeout time.Duration, cond func() bool) bool {
 	end := time.Now().Add(timeout)
 	for {
@@ -352,20 +375,16 @@ func (h *harness) waitUntil(ctx context.Context, timeout time.Duration, cond fun
 	}
 }
 
-func (h *harness) waitForBatch(ctx context.Context, batchID string, wantCompleted, wantFailed int, timeout time.Duration) (batchSummary, bool) {
-	var matched batchSummary
-	ok := h.waitUntil(ctx, timeout, func() bool {
-		sum, code, err := h.getBatch(ctx, batchID)
-		if err != nil || code != http.StatusOK {
-			return false
-		}
-		if sum.Completed == wantCompleted && sum.Failed == wantFailed && sum.Queued == 0 {
-			matched = sum
-			return true
-		}
-		return false
+func (h *harness) waitForJobs(ctx context.Context, prefix string, wantCount int, timeout time.Duration) bool {
+	return h.waitUntil(ctx, timeout, func() bool {
+		return h.proc.CompletedCountForPrefix(prefix) >= wantCount
 	})
-	return matched, ok
+}
+
+func (h *harness) waitForJobCalled(ctx context.Context, jobID string, timeout time.Duration) bool {
+	return h.waitUntil(ctx, timeout, func() bool {
+		return len(h.proc.CallsForJob(jobID)) > 0
+	})
 }
 
 func waitForSignal(ctx context.Context, ch <-chan struct{}, timeout time.Duration, timeoutMsg string) error {
@@ -382,6 +401,9 @@ func waitForSignal(ctx context.Context, ch <-chan struct{}, timeout time.Duratio
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
@@ -395,9 +417,8 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 func (h *harness) runW1(ctx context.Context) (string, error) {
 	invalidPayloads := [][]byte{
 		[]byte(`{not-json`),
-		[]byte(`{"batch_id":"","jobs":[{"job_id":"j1","payload":{}}]}`),
-		[]byte(`{"batch_id":"b1","jobs":[]}`),
-		[]byte(`{"batch_id":"b1","jobs":[{"job_id":"","payload":{}}]}`),
+		[]byte(`{"job_id":"","payload":{}}`),
+		[]byte(`{}`),
 	}
 	for _, raw := range invalidPayloads {
 		code, err := h.submitRawJSON(ctx, raw)
@@ -409,31 +430,19 @@ func (h *harness) runW1(ctx context.Context) (string, error) {
 		}
 	}
 
-	_, notFoundCode, err := h.getBatch(ctx, "w1-nonexistent")
-	if err != nil {
-		return "", err
-	}
-	if notFoundCode != http.StatusNotFound {
-		return "", oops.In(errDomain).Errorf("GET nonexistent batch returned %d, want 404", notFoundCode)
-	}
-
 	jobs := make([]jobSubmission, 5)
 	for i := range jobs {
 		jobs[i] = jobSubmission{
 			JobID:   fmt.Sprintf("w1-job-%d", i+1),
 			Payload: map[string]any{"index": i + 1},
 		}
-	}
-	if err := h.mustSubmitBatch(ctx, "w1-batch", jobs); err != nil {
-		return "", err
+		if err := h.mustSubmitJob(ctx, jobs[i]); err != nil {
+			return "", err
+		}
 	}
 
-	sum, ok := h.waitForBatch(ctx, "w1-batch", 5, 0, h.deps.convergeTimeout)
-	if !ok {
-		return "", oops.In(errDomain).New("w1 batch did not converge to 5 completed")
-	}
-	if sum.Total != 5 || sum.BatchID != "w1-batch" {
-		return "", oops.In(errDomain).Errorf("unexpected w1 summary: %+v", sum)
+	if !h.waitForJobs(ctx, "w1-job-", 5, h.deps.convergeTimeout) {
+		return "", oops.In(errDomain).New("w1 jobs did not converge to 5 completed")
 	}
 	for _, j := range jobs {
 		calls := h.proc.CallsForJob(j.JobID)
@@ -446,7 +455,7 @@ func (h *harness) runW1(ctx context.Context) (string, error) {
 			}
 		}
 	}
-	return fmt.Sprintf("batch=%s total=%d completed=%d", sum.BatchID, sum.Total, sum.Completed), nil
+	return "completed=5", nil
 }
 
 func (h *harness) runW2(ctx context.Context) (string, error) {
@@ -459,12 +468,15 @@ func (h *harness) runW2(ctx context.Context) (string, error) {
 	}
 
 	const concurrency = 10
-	errCh := make(chan error, concurrency)
+	errCh := make(chan error, concurrency*len(jobs))
 	var wg sync.WaitGroup
 	for range concurrency {
 		wg.Go(func() {
-			if err := h.mustSubmitBatch(ctx, "w2-batch", jobs); err != nil {
-				errCh <- err
+			for _, j := range jobs {
+				if err := h.mustSubmitJob(ctx, j); err != nil {
+					errCh <- err
+					return
+				}
 			}
 		})
 	}
@@ -474,8 +486,11 @@ func (h *harness) runW2(ctx context.Context) (string, error) {
 		return "", err
 	}
 
-	if _, ok := h.waitForBatch(ctx, "w2-batch", 5, 0, h.deps.convergeTimeout); !ok {
-		return "", oops.In(errDomain).New("w2 duplicate batch did not converge")
+	if !h.waitForJobs(ctx, "w2-dup-", 5, h.deps.convergeTimeout) {
+		return "", oops.In(errDomain).New("w2 duplicate jobs did not converge")
+	}
+	if err := sleepCtx(ctx, h.deps.settleWait); err != nil {
+		return "", err
 	}
 	for _, j := range jobs {
 		calls := h.proc.CallsForJob(j.JobID)
@@ -495,14 +510,14 @@ func (h *harness) runW3(ctx context.Context) (string, error) {
 			Payload: map[string]any{"n": i + 1},
 		}
 	}
-	if err := h.mustSubmitBatch(ctx, "w3-batch", jobs); err != nil {
+	if err := h.submitJobsConcurrent(ctx, jobs, 16); err != nil {
 		return "", err
 	}
-	if _, ok := h.waitForBatch(ctx, "w3-batch", total, 0, h.deps.convergeTimeout); !ok {
+	if !h.waitForJobs(ctx, "w3-job-", total, h.deps.convergeTimeout) {
 		return "", oops.In(errDomain).Errorf("w3 %d-job burst did not converge", total)
 	}
 
-	counts := h.proc.WorkerCountsForBatch("w3-batch")
+	counts := h.proc.WorkerCountsForPrefix("w3-job-")
 	w1Count := counts[worker1ID]
 	w2Count := counts[worker2ID]
 	minShare := total / 4
@@ -527,16 +542,16 @@ func (h *harness) runW4(ctx context.Context) (string, error) {
 	}
 
 	start := time.Now()
-	err := h.mustSubmitBatch(ctx, "w4-batch", jobs)
+	err := h.submitJobsConcurrent(ctx, jobs, 16)
 	elapsed := time.Since(start)
 	if err != nil {
 		return "", err
 	}
 	if elapsed > time.Second {
-		return "", oops.In(errDomain).Errorf("w4 POST /v1/jobs took %s under slow processor, want <= 1s", elapsed)
+		return "", oops.In(errDomain).Errorf("w4 POST /v1/jobs burst took %s under slow processor, want <= 1s", elapsed)
 	}
 
-	if _, ok := h.waitForBatch(ctx, "w4-batch", total, 0, h.deps.convergeTimeout); !ok {
+	if !h.waitForJobs(ctx, "w4-job-", total, h.deps.convergeTimeout) {
 		return "", oops.In(errDomain).Errorf("w4 %d slow jobs did not converge", total)
 	}
 	peak := h.proc.PeakInFlight()
@@ -552,19 +567,23 @@ func (h *harness) runW5(ctx context.Context) (string, error) {
 	h.proc.SetJobRule("w5-503", JobRule{Transient503: 2})
 	h.proc.SetJobRule("w5-429", JobRule{Transient429: 1, RetryAfterSecs: 2})
 
-	jobs := make([]jobSubmission, 0, 4)
 	for _, sc := range []int{400, 422, 503, 429} {
-		jobs = append(jobs, jobSubmission{
+		job := jobSubmission{
 			JobID:   fmt.Sprintf("w5-%d", sc),
 			Payload: map[string]any{"code": sc},
-		})
-	}
-	if err := h.mustSubmitBatch(ctx, "w5-batch", jobs); err != nil {
-		return "", err
+		}
+		if err := h.mustSubmitJob(ctx, job); err != nil {
+			return "", err
+		}
 	}
 
-	if _, ok := h.waitForBatch(ctx, "w5-batch", 2, 2, h.deps.convergeTimeout); !ok {
-		return "", oops.In(errDomain).New("w5 batch did not converge to 2 completed, 2 failed")
+	if !h.waitForJobCalled(ctx, "w5-400", h.deps.convergeTimeout) ||
+		!h.waitForJobCalled(ctx, "w5-422", h.deps.convergeTimeout) ||
+		!h.waitForJobs(ctx, "w5-", 2, h.deps.convergeTimeout) {
+		return "", oops.In(errDomain).New("w5 jobs did not converge to 2 completed, 2 terminal")
+	}
+	if err := sleepCtx(ctx, h.deps.settleWait); err != nil {
+		return "", err
 	}
 
 	if n := len(h.proc.CallsForJob("w5-400")); n != 1 {
@@ -595,7 +614,7 @@ func (h *harness) runW5(ctx context.Context) (string, error) {
 			return "", oops.In(errDomain).Errorf("w5-429 Idempotency-Key = %q, want %q", c.IdempotencyKey, "w5-429")
 		}
 	}
-	return fmt.Sprintf("503_attempts=%d 429_attempts=%d", len(h.proc.CallsForJob("w5-503")), len(calls429)), nil
+	return fmt.Sprintf("503_attempts=%d 429_attempts=%d", len(calls503), len(calls429)), nil
 }
 
 func verifyRetryAfter(calls []ProcessorCall, tolerance time.Duration) error {
@@ -627,11 +646,34 @@ func (h *harness) runW6(ctx context.Context) (string, error) {
 		{JobID: "w6-poison-3", Payload: map[string]any{"poison": 3}},
 		{JobID: "w6-good-3", Payload: map[string]any{"ok": 3}},
 	}
-	if err := h.mustSubmitBatch(ctx, "w6-batch", mixedJobs); err != nil {
-		return "", err
+	for _, j := range mixedJobs {
+		if err := h.mustSubmitJob(ctx, j); err != nil {
+			return "", err
+		}
 	}
-	if _, ok := h.waitForBatch(ctx, "w6-batch", 3, 3, h.deps.convergeTimeout); !ok {
-		return "", oops.In(errDomain).New("w6 mixed batch did not converge to 3 completed, 3 failed")
+	for _, id := range poisonIDs {
+		if !h.waitForJobCalled(ctx, id, h.deps.convergeTimeout) {
+			return "", oops.In(errDomain).Errorf("w6 poison job %s did not converge", id)
+		}
+	}
+	if !h.waitForJobs(ctx, "w6-good-", 3, h.deps.convergeTimeout) {
+		return "", oops.In(errDomain).New("w6 valid jobs did not converge to 3 completed")
+	}
+
+	followupJobs := []jobSubmission{
+		{JobID: "w6-followup-1", Payload: map[string]any{"followup": 1}},
+		{JobID: "w6-followup-2", Payload: map[string]any{"followup": 2}},
+	}
+	for _, j := range followupJobs {
+		if err := h.mustSubmitJob(ctx, j); err != nil {
+			return "", err
+		}
+	}
+	if !h.waitForJobs(ctx, "w6-followup-", 2, h.deps.convergeTimeout) {
+		return "", oops.In(errDomain).New("w6 follow-up jobs did not converge to 2 completed")
+	}
+	if err := sleepCtx(ctx, h.deps.settleWait); err != nil {
+		return "", err
 	}
 
 	for _, id := range poisonIDs {
@@ -639,16 +681,14 @@ func (h *harness) runW6(ctx context.Context) (string, error) {
 			return "", oops.In(errDomain).Errorf("poison job %s attempted %d times, want 1 (no retry storm)", id, n)
 		}
 	}
-
-	followupJobs := []jobSubmission{
-		{JobID: "w6-followup-1", Payload: map[string]any{"followup": 1}},
-		{JobID: "w6-followup-2", Payload: map[string]any{"followup": 2}},
-	}
-	if err := h.mustSubmitBatch(ctx, "w6-followup", followupJobs); err != nil {
-		return "", err
-	}
-	if _, ok := h.waitForBatch(ctx, "w6-followup", 2, 0, h.deps.convergeTimeout); !ok {
-		return "", oops.In(errDomain).New("w6 follow-up batch did not converge to 2 completed")
+	if h.cfg.NATSURL != "" {
+		audit, err := h.deps.ops.InspectJetStream(ctx, h.cfg.NATSURL)
+		if err != nil {
+			return "", oops.In(errDomain).Wrapf(err, "inspect jetstream after w6")
+		}
+		if audit.TotalAckPending != 0 {
+			return "", oops.In(errDomain).Errorf("expected 0 JetStream ack-pending messages after w6 settle, got %d", audit.TotalAckPending)
+		}
 	}
 	return "poison_failed=3 valid_completed=3 followup_completed=2", nil
 }
@@ -657,8 +697,9 @@ func (h *harness) runW7(ctx context.Context) (string, error) {
 	entered, release := h.proc.ArmHold("w7-kill-job")
 	defer release()
 
-	if err := h.mustSubmitBatch(ctx, "w7-batch", []jobSubmission{
-		{JobID: "w7-kill-job", Payload: map[string]any{"kill": true}},
+	if err := h.mustSubmitJob(ctx, jobSubmission{
+		JobID:   "w7-kill-job",
+		Payload: map[string]any{"kill": true},
 	}); err != nil {
 		return "", err
 	}
@@ -685,7 +726,7 @@ func (h *harness) runW7(ctx context.Context) (string, error) {
 	if recoveryTimeout <= 0 {
 		recoveryTimeout = h.deps.convergeTimeout
 	}
-	if _, ok := h.waitForBatch(ctx, "w7-batch", 1, 0, recoveryTimeout); !ok {
+	if !h.waitForJobs(ctx, "w7-kill-job", 1, recoveryTimeout) {
 		return "", oops.In(errDomain).New("surviving worker did not recover stranded job after SIGKILL")
 	}
 
@@ -706,8 +747,9 @@ func (h *harness) runW8(ctx context.Context) (string, error) {
 	entered, release := h.proc.ArmHold("w8-drain-job")
 	defer release()
 
-	if err := h.mustSubmitBatch(ctx, "w8-batch", []jobSubmission{
-		{JobID: "w8-drain-job", Payload: map[string]any{"drain": true}},
+	if err := h.mustSubmitJob(ctx, jobSubmission{
+		JobID:   "w8-drain-job",
+		Payload: map[string]any{"drain": true},
 	}); err != nil {
 		return "", err
 	}
@@ -748,7 +790,7 @@ func (h *harness) runW8(ctx context.Context) (string, error) {
 	if h.proc.AbortedCallCount() > abortedBefore {
 		return "", oops.In(errDomain).New("in-flight processor call was aborted during SIGTERM drain")
 	}
-	if _, ok := h.waitForBatch(ctx, "w8-batch", 1, 0, h.deps.convergeTimeout); !ok {
+	if !h.waitForJobs(ctx, "w8-drain-job", 1, h.deps.convergeTimeout) {
 		return "", oops.In(errDomain).New("w8 in-flight job did not complete before exit")
 	}
 
@@ -779,7 +821,35 @@ func (h *harness) runW9(ctx context.Context) (string, error) {
 			return "", oops.In(errDomain).Errorf("expected 0 Restate deployments for stateless work queue, got %d", deployments)
 		}
 	}
-	return fmt.Sprintf("restate_deployments=%d binaries=api,worker", deployments), nil
+	var jsAudit JetStreamAudit
+	if h.cfg.NATSURL != "" {
+		var err error
+		jsAudit, err = h.deps.ops.InspectJetStream(ctx, h.cfg.NATSURL)
+		if err != nil {
+			return "", oops.In(errDomain).Wrapf(err, "inspect jetstream")
+		}
+		if jsAudit.ActiveStreams < 1 {
+			return "", oops.In(errDomain).Errorf("expected >= 1 active NATS JetStream stream, got %d", jsAudit.ActiveStreams)
+		}
+		if jsAudit.DurablePullCount < 1 {
+			return "", oops.In(errDomain).Errorf("expected >= 1 active NATS JetStream durable pull consumer, got %d", jsAudit.DurablePullCount)
+		}
+	}
+	pgTables := 0
+	if h.cfg.DatabaseURL != "" {
+		var err error
+		pgTables, err = h.deps.ops.CountPostgresUserTables(ctx, h.cfg.DatabaseURL)
+		if err != nil {
+			return "", oops.In(errDomain).Wrapf(err, "count postgres user tables")
+		}
+		if pgTables != 0 {
+			return "", oops.In(errDomain).Errorf("expected 0 Postgres user tables for pure JetStream work queue, got %d", pgTables)
+		}
+	}
+	return fmt.Sprintf(
+		"restate_deployments=%d jetstream_streams=%d durable_pull_consumers=%d pg_tables=%d binaries=api,worker",
+		deployments, jsAudit.ActiveStreams, jsAudit.DurablePullCount, pgTables,
+	), nil
 }
 
 func (h *harness) runW10(ctx context.Context) (string, error) {
@@ -789,7 +859,7 @@ func (h *harness) runW10(ctx context.Context) (string, error) {
 	return "race_tests=pass", nil
 }
 
-// realRuntimeOps implements RuntimeOps against real Go binaries and the Restate Admin API.
+// realRuntimeOps implements RuntimeOps against real Go binaries, Restate Admin API, NATS JetStream, and Postgres.
 type realRuntimeOps struct {
 	runCmd         func(ctx context.Context, dir, name string, args ...string) ([]byte, error)
 	startProc      func(ctx context.Context, dir, bin string, env []string) (ProcessHandle, error)
@@ -1012,6 +1082,66 @@ func (realRuntimeOps) ListRestateDeployments(ctx context.Context, adminURL strin
 		return 0, oops.In(errDomain).Errorf("GET %s returned status %d", url, code)
 	}
 	return len(payload.Deployments), nil
+}
+
+func (realRuntimeOps) InspectJetStream(ctx context.Context, natsURL string) (JetStreamAudit, error) {
+	nc, err := nats.Connect(natsURL, nats.Timeout(5*time.Second))
+	if err != nil {
+		return JetStreamAudit{}, oops.In(errDomain).Wrapf(err, "connect nats %s", natsURL)
+	}
+	defer nc.Close()
+
+	js, err := jetstream.New(nc)
+	if err != nil {
+		return JetStreamAudit{}, oops.In(errDomain).Wrapf(err, "init jetstream client")
+	}
+
+	var audit JetStreamAudit
+	lister := js.ListStreams(ctx)
+	for info := range lister.Info() {
+		if info.State.LastSeq > 0 || info.State.Msgs > 0 {
+			audit.ActiveStreams++
+		}
+		stream, sErr := js.Stream(ctx, info.Config.Name)
+		if sErr != nil {
+			return JetStreamAudit{}, oops.In(errDomain).Wrapf(sErr, "open stream %s", info.Config.Name)
+		}
+		cLister := stream.ListConsumers(ctx)
+		for ci := range cLister.Info() {
+			audit.TotalAckPending += ci.NumAckPending
+			audit.TotalNumPending += ci.NumPending
+			if ci.Config.DeliverSubject == "" && ci.Config.Durable != "" && (ci.AckFloor.Stream > 0 || ci.Delivered.Stream > 0) {
+				audit.DurablePullCount++
+			}
+		}
+		if cErr := cLister.Err(); cErr != nil {
+			return JetStreamAudit{}, oops.In(errDomain).Wrapf(cErr, "list consumers for stream %s", info.Config.Name)
+		}
+	}
+	if err := lister.Err(); err != nil {
+		return JetStreamAudit{}, oops.In(errDomain).Wrapf(err, "list jetstream streams")
+	}
+	return audit, nil
+}
+
+func (realRuntimeOps) CountPostgresUserTables(ctx context.Context, databaseURL string) (int, error) {
+	conn, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		return 0, oops.In(errDomain).Wrapf(err, "connect postgres")
+	}
+	defer func() {
+		_ = conn.Close(ctx)
+	}()
+
+	var count int
+	err = conn.QueryRow(
+		ctx,
+		`SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'`,
+	).Scan(&count)
+	if err != nil {
+		return 0, oops.In(errDomain).Wrapf(err, "query public base tables")
+	}
+	return count, nil
 }
 
 func (r realRuntimeOps) RunRaceTests(ctx context.Context, workspaceDir string) error {

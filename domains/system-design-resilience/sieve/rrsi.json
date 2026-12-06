@@ -7,8 +7,7 @@
     "sieve",
     "sieve-chaos",
     "spec-09-work-queue",
-    "spec09",
-    "/v1/batches"
+    "spec09"
   ],
   "split": "ood"
 }
