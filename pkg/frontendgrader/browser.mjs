@@ -105,16 +105,37 @@ export async function checkLayoutOverflow(page) {
  */
 export async function sampleTextColors(page) {
   return page.evaluate(() => {
+    function parseRgba(bg) {
+      const m = bg && bg.match(/^rgba?\(\s*([^)]+)\s*\)$/);
+      if (!m) return null;
+      const parts = m[1].replace(/\//g, " ").split(/[\s,]+/).filter(Boolean).map(Number);
+      if (parts.length < 3 || parts.some(Number.isNaN)) return null;
+      return { r: parts[0], g: parts[1], b: parts[2], a: parts.length >= 4 ? parts[3] : 1 };
+    }
+
     function getEffectiveBg(el) {
+      const layers = [];
       let cur = el;
       while (cur) {
-        const bg = getComputedStyle(cur).backgroundColor;
-        if (bg && bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent") {
-          return bg;
+        const parsed = parseRgba(getComputedStyle(cur).backgroundColor);
+        if (parsed && parsed.a > 0) {
+          layers.push(parsed);
+          if (parsed.a >= 1) break;
         }
         cur = cur.parentElement;
       }
-      return "rgb(255, 255, 255)";
+      let out = { r: 255, g: 255, b: 255, a: 1 };
+      for (let i = layers.length - 1; i >= 0; i--) {
+        const fg = layers[i];
+        const a = fg.a;
+        out = {
+          r: Math.round(fg.r * a + out.r * (1 - a)),
+          g: Math.round(fg.g * a + out.g * (1 - a)),
+          b: Math.round(fg.b * a + out.b * (1 - a)),
+          a: 1,
+        };
+      }
+      return `rgb(${out.r}, ${out.g}, ${out.b})`;
     }
 
     const samples = [];
