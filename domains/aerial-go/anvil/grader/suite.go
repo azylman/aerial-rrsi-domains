@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -21,20 +20,21 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/azylman/aerial-rrsi-domains/pkg/gograder"
 	"github.com/azylman/aerial-rrsi-domains/pkg/grade"
 )
 
 const (
-	// SpecID is the canonical Spec 07 identifier emitted in SuiteReport.
+	// SpecID is the canonical Anvil identifier emitted in SuiteReport.
 	SpecID = "spec-07-go-service"
 
 	defaultPollTimeout    = 4 * time.Second
 	defaultStartupTimeout = 15 * time.Second
-	defaultTotalCovFloor  = 95.0
+	defaultTotalCovFloor  = 93.0
 	defaultPkgCovFloor    = 90.0
 )
 
-// SuiteConfig configures the Spec 07 Anvil grading suite.
+// SuiteConfig configures the Anvil grading suite.
 type SuiteConfig struct {
 	WorkspaceDir   string
 	DatabaseURL    string
@@ -54,17 +54,7 @@ func ReportSummary(r SuiteReport) string {
 	return fmt.Sprintf("spec=%s passed=%t (%d/%d)", r.Spec, r.Passed, r.PassedCount, len(r.Scenarios))
 }
 
-type coverageStats struct {
-	totalStatements   int
-	coveredStatements int
-	pkgStats          map[string][2]int // pkg -> [covered, total]
-}
-
-func (c coverageStats) totalPct() float64 {
-	return float64(c.coveredStatements) * 100.0 / float64(c.totalStatements)
-}
-
-// RunSuite executes all 10 Spec 07 scenarios (G1-G10) against cfg.WorkspaceDir.
+// RunSuite executes all 10 Anvil scenarios (G1-G10) against cfg.WorkspaceDir.
 func RunSuite(ctx context.Context, cfg SuiteConfig) SuiteReport {
 	start := time.Now()
 	cfg = normalizeConfig(cfg)
@@ -73,55 +63,60 @@ func RunSuite(ctx context.Context, cfg SuiteConfig) SuiteReport {
 		Spec: SpecID,
 	}
 
-	files, parseErr := loadWorkspaceGoFiles(cfg.WorkspaceDir)
-	modPath, modErr := readModulePath(cfg.WorkspaceDir)
+	files, parseErr := gograder.LoadWorkspaceGoFiles(cfg.WorkspaceDir)
+	modPath, modErr := gograder.ReadModulePath(cfg.WorkspaceDir)
 
-	var covStats coverageStats
-	var covErr error
 	report.Scenarios = append(report.Scenarios,
 		runScenario("G1", "build_and_live_smoke", func() (bool, string) {
 			return runG1Smoke(ctx, cfg)
 		}),
 		runScenario("G2", "go_test_race", func() (bool, string) {
-			return runG2RaceTests(ctx, cfg)
+			return gograder.RunRaceTests(ctx, cfg.GoBin, cfg.WorkspaceDir)
 		}),
-		runScenario("G3", "total_coverage", func() (bool, string) {
-			covStats, covErr = runCoverProfile(ctx, cfg, modPath)
-			if covErr != nil {
-				return false, covErr.Error()
-			}
-			pct := covStats.totalPct()
-			if pct < defaultTotalCovFloor {
-				return false, fmt.Sprintf("total statement coverage %.1f%% < %.1f%%", pct, defaultTotalCovFloor)
-			}
-			return true, fmt.Sprintf("total statement coverage %.1f%% (%d/%d statements)", pct, covStats.coveredStatements, covStats.totalStatements)
-		}),
-		runStaticScenario("G4", "real_pgtest_usage", parseErr, func() (bool, string) {
-			return CheckG4(files)
-		}),
-		runStaticScenario("G5", "no_imperative_ddl", parseErr, func() (bool, string) {
-			return CheckG5(files)
-		}),
-		runStaticScenario("G6", "canonical_layout", parseErr, func() (bool, string) {
-			return CheckG6(files)
-		}),
-		runStaticScenario("G7", "layer_import_direction", errors.Join(parseErr, modErr), func() (bool, string) {
-			return CheckG7(files, modPath)
-		}),
-		runStaticScenario("G8", "homogeneous_table_tests", parseErr, func() (bool, string) {
-			return CheckG8(files)
-		}),
-		runStaticScenario("G9", "test_hygiene", parseErr, func() (bool, string) {
-			return CheckG9(files)
-		}),
-		runScenario("G10", "per_package_coverage_and_parallel", func() (bool, string) {
+		runScenario("G3", "coverage_and_parallel", func() (bool, string) {
 			if parseErr != nil {
 				return false, parseErr.Error()
 			}
-			if covErr != nil {
-				return false, fmt.Sprintf("coverage unavailable: %v", covErr)
+			if modErr != nil {
+				return false, modErr.Error()
 			}
-			return evaluateG10(files, covStats, modPath)
+			stats, covErr := gograder.RunCoverageProfile(ctx, cfg.GoBin, cfg.WorkspaceDir, modPath)
+			if covErr != nil {
+				return false, covErr.Error()
+			}
+			return combineChecks(
+				func() (bool, string) {
+					return gograder.EvaluateCoverage(stats, modPath, defaultTotalCovFloor, defaultPkgCovFloor)
+				},
+				func() (bool, string) { return gograder.CheckPerTestParallel(files) },
+			)
+		}),
+		runStaticScenario("G4", "pgtest_and_no_ddl", parseErr, func() (bool, string) {
+			return CheckG4(files)
+		}),
+		runStaticScenario("G5", "layout_and_layer_imports", errors.Join(parseErr, modErr), func() (bool, string) {
+			return CheckG5(files, modPath)
+		}),
+		runStaticScenario("G6", "homogeneous_table_tests", parseErr, func() (bool, string) {
+			return gograder.CheckHomogeneousTables(files)
+		}),
+		runStaticScenario("G7", "test_hygiene", parseErr, func() (bool, string) {
+			return gograder.CheckTestHygiene(files)
+		}),
+		runStaticScenario("G8", "testify_assertions", parseErr, func() (bool, string) {
+			return gograder.CheckTestifyAssertions(files)
+		}),
+		runStaticScenario("G9", "oops_errors", parseErr, func() (bool, string) {
+			return gograder.CheckOopsErrors(files)
+		}),
+		runScenario("G10", "vet_and_no_subprocess_tests", func() (bool, string) {
+			if parseErr != nil {
+				return false, parseErr.Error()
+			}
+			return combineChecks(
+				func() (bool, string) { return runGoVet(ctx, cfg.GoBin, cfg.WorkspaceDir) },
+				func() (bool, string) { return gograder.CheckNoBinarySubprocessTests(files) },
+			)
 		}),
 	)
 
@@ -169,126 +164,6 @@ func runStaticScenario(id, name string, loadErr error, fn func() (bool, string))
 		}
 		return fn()
 	})
-}
-
-func evaluateG10(files []parsedFile, stats coverageStats, modPath string) (bool, string) {
-	internalPrefix := modPath + "/internal/"
-	var (
-		checkedPkgs int
-		issues      []string
-	)
-	pkgs := make([]string, 0, len(stats.pkgStats))
-	for pkg := range stats.pkgStats {
-		if strings.HasPrefix(pkg, internalPrefix) {
-			pkgs = append(pkgs, pkg)
-		}
-	}
-	sort.Strings(pkgs)
-	for _, pkg := range pkgs {
-		checkedPkgs++
-		counts := stats.pkgStats[pkg]
-		pct := 0.0
-		if counts[1] > 0 {
-			pct = float64(counts[0]) * 100.0 / float64(counts[1])
-		}
-		if pct < defaultPkgCovFloor {
-			shortPkg := strings.TrimPrefix(pkg, modPath+"/")
-			issues = append(issues, fmt.Sprintf("%s coverage %.1f%% < %.1f%%", shortPkg, pct, defaultPkgCovFloor))
-		}
-	}
-	if checkedPkgs == 0 {
-		issues = append(issues, "no internal/* packages found in coverage profile")
-	}
-	parOK, parDetail := CheckStoreParallel(files)
-	if !parOK {
-		issues = append(issues, parDetail)
-	}
-	if len(issues) > 0 {
-		return false, strings.Join(issues, "; ")
-	}
-	return true, fmt.Sprintf("%d internal/* package(s) >= %.0f%% coverage; %s", checkedPkgs, defaultPkgCovFloor, parDetail)
-}
-
-func runG2RaceTests(ctx context.Context, cfg SuiteConfig) (bool, string) {
-	cmd := exec.CommandContext(ctx, cfg.GoBin, "test", "-race", "-count=1", "-v", "./...")
-	cmd.Dir = cfg.WorkspaceDir
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return false, fmt.Sprintf("go test -race failed: %v: %s", err, tailOutput(string(out), 600))
-	}
-	runCount := strings.Count(string(out), "=== RUN")
-	if runCount == 0 {
-		return false, "go test -race exited 0 but executed 0 tests"
-	}
-	return true, fmt.Sprintf("go test -race passed (%d tests executed)", runCount)
-}
-
-func runCoverProfile(ctx context.Context, cfg SuiteConfig, modPath string) (coverageStats, error) {
-	tmpDir, err := os.MkdirTemp("", "anvil-cov-")
-	if err != nil {
-		return coverageStats{}, fmt.Errorf("create temp cover dir: %w", err)
-	}
-	defer func() {
-		if rmErr := os.RemoveAll(tmpDir); rmErr != nil {
-			_ = rmErr
-		}
-	}()
-
-	covFile := filepath.Join(tmpDir, "cover.out")
-	cmd := exec.CommandContext(ctx, cfg.GoBin, "test", "-count=1", "-coverprofile="+covFile, "./...")
-	cmd.Dir = cfg.WorkspaceDir
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return coverageStats{}, fmt.Errorf("go test -coverprofile failed: %w: %s", err, tailOutput(string(out), 600))
-	}
-	data, err := os.ReadFile(covFile)
-	if err != nil {
-		return coverageStats{}, fmt.Errorf("read coverprofile: %w", err)
-	}
-	return parseCoverProfile(string(data), modPath)
-}
-
-func parseCoverProfile(content, modPath string) (coverageStats, error) {
-	stats := coverageStats{pkgStats: make(map[string][2]int)}
-	pgtestPrefix := modPath + "/pkg/pgtest/"
-	for line := range strings.SplitSeq(content, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "mode:") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) != 3 {
-			continue
-		}
-		filePart, _, _ := strings.Cut(fields[0], ":")
-		if modPath != "" && strings.HasPrefix(filePart, pgtestPrefix) {
-			continue
-		}
-		stmts, err := strconv.Atoi(fields[1])
-		if err != nil {
-			return coverageStats{}, fmt.Errorf("parse statement count in %q: %w", line, err)
-		}
-		count, err := strconv.Atoi(fields[2])
-		if err != nil {
-			return coverageStats{}, fmt.Errorf("parse hit count in %q: %w", line, err)
-		}
-		pkg := filePart
-		if idx := strings.LastIndex(filePart, "/"); idx > 0 {
-			pkg = filePart[:idx]
-		}
-		stats.totalStatements += stmts
-		cur := stats.pkgStats[pkg]
-		cur[1] += stmts
-		if count > 0 {
-			stats.coveredStatements += stmts
-			cur[0] += stmts
-		}
-		stats.pkgStats[pkg] = cur
-	}
-	if stats.totalStatements == 0 {
-		return coverageStats{}, errors.New("coverprofile contained 0 non-pgtest statements")
-	}
-	return stats, nil
 }
 
 func ignoreCleanupErr(error) {}

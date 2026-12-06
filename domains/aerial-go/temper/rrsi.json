@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "skill": "aerial-go",
+  "spec": "requirements.md",
+  "prompt_file": "prompt.md",
+  "seed_dir": "seed",
+  "verifier": "temper-grader",
+  "critic_denylist": [
+    "temper",
+    "temper-grader",
+    "/v1/links",
+    "/r/"
+  ],
+  "split": "id"
+}

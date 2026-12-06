@@ -35,7 +35,7 @@ jobs:
 
           root = pathlib.Path("domains")
           manifests = sorted(root.glob("*/*/rrsi.json"))
-          assert len(manifests) == 18, f"expected 18 manifests, found {len(manifests)}"
+          assert len(manifests) == 20, f"expected 20 manifests, found {len(manifests)}"
           verifier_re = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
           for mpath in manifests:
               data = json.loads(mpath.read_text())
@@ -75,6 +75,12 @@ jobs:
           - image: rrsi-domain-aerial-go-anvil
             domain_dir: domains/aerial-go/anvil
             verifier_pkg: cmd/anvil-grader
+          - image: rrsi-domain-aerial-go-temper
+            domain_dir: domains/aerial-go/temper
+            verifier_pkg: cmd/temper-grader
+          - image: rrsi-domain-aerial-go-bellows
+            domain_dir: domains/aerial-go/bellows
+            verifier_pkg: cmd/bellows-grader
           - image: rrsi-domain-system-design-resilience-pulse
             domain_dir: domains/system-design-resilience/pulse
             verifier_pkg: cmd/pulse-chaos
