@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "skill": "mcp-builder",
+  "spec": "requirements.md",
+  "prompt_file": "prompt.md",
+  "verifier": "conduit-grader",
+  "critic_denylist": [
+    "conduit",
+    "conduit-grader",
+    "conduit_list_tickets",
+    "conduit_get_ticket",
+    "150 seeded tickets"
+  ],
+  "split": "id"
+}
