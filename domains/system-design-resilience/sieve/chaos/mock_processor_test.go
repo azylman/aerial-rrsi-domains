@@ -11,12 +11,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func postProcess(t *testing.T, client *http.Client, baseURL, jobID, batchID, idemKey string) *http.Response {
+func postProcess(t *testing.T, client *http.Client, baseURL, jobID, idemKey string) *http.Response {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{
-		"job_id":   jobID,
-		"batch_id": batchID,
-		"payload":  map[string]any{"k": "v"},
+		"job_id":  jobID,
+		"payload": map[string]any{"k": "v"},
 	})
 	require.NoError(t, err)
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, baseURL+"/process", bytes.NewReader(body))
@@ -42,37 +41,38 @@ func TestMockProcessorServer_RulesAndAttribution(t *testing.T) {
 	srv.SetJobRule("j-429", JobRule{Transient429: 1, RetryAfterSecs: 2})
 	srv.SetJobRule("j-429-default", JobRule{Transient429: 1})
 
-	resp := postProcess(t, client, srv.WorkerURL("worker-1"), "j-ok", "b1", "j-ok")
+	resp := postProcess(t, client, srv.WorkerURL("worker-1"), "j-ok", "j-ok")
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.NoError(t, resp.Body.Close())
 
-	resp = postProcess(t, client, srv.WorkerURL("worker-2"), "j-400", "b1", "j-400")
+	resp = postProcess(t, client, srv.WorkerURL("worker-2"), "j-400", "j-400")
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
 	require.NoError(t, resp.Body.Close())
 
-	resp = postProcess(t, client, srv.WorkerURL("worker-1"), "j-503", "b1", "j-503")
+	resp = postProcess(t, client, srv.WorkerURL("worker-1"), "j-503", "j-503")
 	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
 	require.NoError(t, resp.Body.Close())
-	resp = postProcess(t, client, srv.WorkerURL("worker-2"), "j-503", "b1", "j-503")
+	resp = postProcess(t, client, srv.WorkerURL("worker-2"), "j-503", "j-503")
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.NoError(t, resp.Body.Close())
 
-	resp = postProcess(t, client, srv.URL(), "j-429", "b1", "j-429")
+	resp = postProcess(t, client, srv.URL(), "j-429", "j-429")
 	require.Equal(t, http.StatusTooManyRequests, resp.StatusCode)
 	require.Equal(t, "2", resp.Header.Get("Retry-After"))
 	require.NoError(t, resp.Body.Close())
-	resp = postProcess(t, client, srv.URL(), "j-429", "b1", "j-429")
+	resp = postProcess(t, client, srv.URL(), "j-429", "j-429")
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.NoError(t, resp.Body.Close())
 
-	resp = postProcess(t, client, srv.URL(), "j-429-default", "b1", "j-429-default")
+	resp = postProcess(t, client, srv.URL(), "j-429-default", "j-429-default")
 	require.Equal(t, http.StatusTooManyRequests, resp.StatusCode)
 	require.Equal(t, "1", resp.Header.Get("Retry-After"))
 	require.NoError(t, resp.Body.Close())
 
-	counts := srv.WorkerCountsForBatch("b1")
+	counts := srv.WorkerCountsForPrefix("j-")
 	require.Equal(t, 1, counts["worker-1"])
 	require.Equal(t, 1, counts["worker-2"])
+	require.Equal(t, 3, srv.CompletedCountForPrefix("j-"))
 	require.Len(t, srv.CallsForJob("j-503"), 2)
 
 	// Invalid JSON returns 400.
@@ -85,6 +85,7 @@ func TestMockProcessorServer_RulesAndAttribution(t *testing.T) {
 
 	srv.Reset()
 	require.Empty(t, srv.CallsForJob("j-ok"))
+	require.Equal(t, 0, srv.CompletedCountForPrefix("j-"))
 	require.Equal(t, 0, srv.PeakInFlight())
 }
 
@@ -98,7 +99,7 @@ func TestMockProcessorServer_HoldAndCancel(t *testing.T) {
 	entered, release := srv.ArmHold("j-hold")
 	done := make(chan int, 1)
 	go func() {
-		resp := postProcess(t, client, srv.WorkerURL("worker-1"), "j-hold", "b-hold", "j-hold")
+		resp := postProcess(t, client, srv.WorkerURL("worker-1"), "j-hold", "j-hold")
 		done <- resp.StatusCode
 		if err := resp.Body.Close(); err != nil {
 			return
@@ -117,7 +118,7 @@ func TestMockProcessorServer_HoldAndCancel(t *testing.T) {
 	reqDone := make(chan struct{})
 	go func() {
 		defer close(reqDone)
-		body := []byte(`{"job_id":"j-cancel","batch_id":"b-hold","payload":{}}`)
+		body := []byte(`{"job_id":"j-cancel","payload":{}}`)
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL()+"/process", bytes.NewReader(body))
 		if err != nil {
 			return
@@ -139,7 +140,7 @@ func TestMockProcessorServer_HoldAndCancel(t *testing.T) {
 	srv.ResetPeakInFlight()
 	ctx2, cancel2 := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel2()
-	body := []byte(`{"job_id":"j-slow","batch_id":"b-hold","payload":{}}`)
+	body := []byte(`{"job_id":"j-slow","payload":{}}`)
 	req, err := http.NewRequestWithContext(ctx2, http.MethodPost, srv.URL()+"/process", bytes.NewReader(body))
 	require.NoError(t, err)
 	resp, err := client.Do(req)
@@ -151,7 +152,7 @@ func TestMockProcessorServer_HoldAndCancel(t *testing.T) {
 
 	// Latency happy path.
 	srv.SetLatency(10 * time.Millisecond)
-	okResp := postProcess(t, client, srv.URL(), "j-fast", "b-hold", "j-fast")
+	okResp := postProcess(t, client, srv.URL(), "j-fast", "j-fast")
 	require.Equal(t, http.StatusOK, okResp.StatusCode)
 	require.NoError(t, okResp.Body.Close())
 
@@ -160,7 +161,7 @@ func TestMockProcessorServer_HoldAndCancel(t *testing.T) {
 	defer release3()
 	resetDone := make(chan int, 1)
 	go func() {
-		r := postProcess(t, client, srv.URL(), "j-reset-active", "b-hold", "j-reset-active")
+		r := postProcess(t, client, srv.URL(), "j-reset-active", "j-reset-active")
 		resetDone <- r.StatusCode
 		if closeErr := r.Body.Close(); closeErr != nil {
 			return

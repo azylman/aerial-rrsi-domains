@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -13,7 +14,6 @@ import (
 type ProcessorCall struct {
 	WorkerID       string
 	JobID          string
-	BatchID        string
 	IdempotencyKey string
 	StatusCode     int
 	RetryAfterSecs int
@@ -30,7 +30,6 @@ type JobRule struct {
 
 type processPayload struct {
 	JobID   string         `json:"job_id"`
-	BatchID string         `json:"batch_id"`
 	Payload map[string]any `json:"payload"`
 }
 
@@ -168,17 +167,30 @@ func (m *MockProcessorServer) CallsForJob(jobID string) []ProcessorCall {
 	return out
 }
 
-// WorkerCountsForBatch returns the count of successful (2xx) calls per WorkerID for batchID.
-func (m *MockProcessorServer) WorkerCountsForBatch(batchID string) map[string]int {
+// WorkerCountsForPrefix returns the count of successful (2xx) calls per WorkerID for jobs matching prefix.
+func (m *MockProcessorServer) WorkerCountsForPrefix(prefix string) map[string]int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	counts := make(map[string]int)
 	for _, c := range m.calls {
-		if c.BatchID == batchID && c.StatusCode >= 200 && c.StatusCode < 300 {
+		if strings.HasPrefix(c.JobID, prefix) && c.StatusCode >= 200 && c.StatusCode < 300 {
 			counts[c.WorkerID]++
 		}
 	}
 	return counts
+}
+
+// CompletedCountForPrefix returns the number of distinct JobIDs matching prefix with at least one 2xx call.
+func (m *MockProcessorServer) CompletedCountForPrefix(prefix string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	seen := make(map[string]struct{})
+	for _, c := range m.calls {
+		if strings.HasPrefix(c.JobID, prefix) && c.StatusCode >= 200 && c.StatusCode < 300 {
+			seen[c.JobID] = struct{}{}
+		}
+	}
+	return len(seen)
 }
 
 // AbortedCallCount returns the number of held or delayed /process calls whose request context was cancelled.
@@ -255,7 +267,6 @@ func (m *MockProcessorServer) handleProcess(w http.ResponseWriter, r *http.Reque
 	m.calls = append(m.calls, ProcessorCall{
 		WorkerID:       workerID,
 		JobID:          req.JobID,
-		BatchID:        req.BatchID,
 		IdempotencyKey: idemKey,
 		StatusCode:     code,
 		RetryAfterSecs: retryAfter,
