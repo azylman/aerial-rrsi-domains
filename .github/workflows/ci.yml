@@ -173,6 +173,9 @@ jobs:
           - image: rrsi-domain-incident-triage-ember
             domain_dir: domains/incident-triage/ember
             verifier_pkg: cmd/ember-grader
+          - image: rrsi-domain-incident-triage-drift
+            domain_dir: domains/incident-triage/drift
+            verifier_pkg: cmd/drift-grader
     steps:
       - uses: actions/checkout@v4
 
