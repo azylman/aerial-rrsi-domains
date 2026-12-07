@@ -7,6 +7,7 @@ Produce 10 publication-ready static visual figures from the datasets in `data/`.
 - Directory: `charts/`
 - For each item `<prefix>`, emit both its declarative source specification and a high-resolution rendered `<prefix>.png` image.
 - Every figure must be self-contained, clearly titled, and readable as a standalone image.
+- All figures are intended for dark-mode dashboard and chat display; use a cohesive dark canvas theme with high-contrast light typography and colorblind-safe accents (never white or default unstyled backgrounds).
 
 ## Datasets & Questions
 
