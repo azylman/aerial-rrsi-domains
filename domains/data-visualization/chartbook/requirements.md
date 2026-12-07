@@ -1,13 +1,11 @@
-# Chartbook Visual Reporting Specification
+# Chartbook Reporting Specification
 
-Produce 10 publication-ready static visual figures from the datasets in `data/`. Save each figure's source specification and rendered `.png` image under `charts/` using the exact base filename prefix listed for each item below.
+Answer the 10 questions below using the datasets in `data/`. Save each output under `charts/` using the exact base filename prefix listed for each item.
 
-## Output Contract
+## Output Mapping
 
 - Directory: `charts/`
-- For each item `<prefix>`, emit both its declarative source specification and a high-resolution rendered `<prefix>.png` image.
-- Every figure must be self-contained, clearly titled, and readable as a standalone image.
-- All figures are intended for dark-mode dashboard and chat display; use a cohesive dark canvas theme with high-contrast light typography and colorblind-safe accents (never white or default unstyled backgrounds).
+- Use the exact `<prefix>` listed below as the base filename for each item's output files.
 
 ## Datasets & Questions
 

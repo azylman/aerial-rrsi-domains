@@ -388,3 +388,86 @@ func TestRunSuite_ToolRunnerErrors(t *testing.T) {
 	assert.False(t, report2.Passed)
 	assert.Contains(t, report2.Scenarios[1].Detail, "d2 validate")
 }
+
+func TestRunSuite_RecursiveArtifactDiscovery(t *testing.T) {
+	t.Parallel()
+	ws := t.TempDir()
+
+	// Artifacts placed in arbitrary subdirectories and sibling specs/images dirs.
+	writeFile(t, filepath.Join(ws, "brief", "figures", "deploys.vl.json"), `{
+		"title": "Weekly Deploy Volume",
+		"config": {"background": "#181825"},
+		"data": {"url": "data/weekly_deploys.csv"},
+		"mark": "line",
+		"encoding": {"x": {"field": "week", "type": "temporal"}, "y": {"field": "deploys", "type": "quantitative"}}
+	}`)
+	writeTestPNG(t, filepath.Join(ws, "brief", "figures", "deploys.png"), 1200, 600, false)
+
+	// Sibling subdirectories (specs/ and images/) paired by stem fallback.
+	writeFile(t, filepath.Join(ws, "report", "specs", "webhook_flow.d2"), "producer -> dispatcher -> endpoint\ndispatcher -> dlq: exhausted\n")
+	require.NoError(t, os.MkdirAll(filepath.Join(ws, "report", "images"), 0o755))
+	writeTestPNG(t, filepath.Join(ws, "report", "images", "webhook_flow.png"), 1200, 600, false)
+
+	// Artifacts under data/, .git/, and node_modules/ must be ignored.
+	writeFile(t, filepath.Join(ws, "data", "ignored.vl.json"), `{"title":"Ignored","background":"#181825","mark":"line"}`)
+	require.NoError(t, os.MkdirAll(filepath.Join(ws, "data"), 0o755))
+	writeTestPNG(t, filepath.Join(ws, "data", "ignored.png"), 1200, 600, false)
+
+	report := datavizgrader.RunSuite(t.Context(), datavizgrader.SuiteConfig{
+		Spec:             "fieldbook-recursive",
+		WorkspaceDir:     ws,
+		MinDistinctKinds: 2,
+		ToolRunner:       noopToolRunner,
+		BriefQuestions: []datavizgrader.BriefQuestion{
+			{ID: "q1", Name: "Weekly deploys", Kind: datavizgrader.KindLineTrend, DataHints: []string{"weekly_deploys", "deploys"}},
+			{ID: "q2", Name: "Webhook flow", Kind: datavizgrader.KindDiagram, DataHints: []string{"dispatcher", "webhook"}},
+		},
+	})
+	assert.True(t, report.Passed, "report: %+v", report)
+	assert.Equal(t, 4, report.PassedCount)
+
+	// Verify data/ artifact is not discovered even when queried directly.
+	ignoredReport := datavizgrader.RunSuite(t.Context(), datavizgrader.SuiteConfig{
+		Spec:         "skip-data",
+		WorkspaceDir: ws,
+		ToolRunner:   noopToolRunner,
+		Scenarios: []datavizgrader.ScenarioSpec{
+			{ID: "ign", Name: "Ignored", Prefix: "ignored", Kind: datavizgrader.KindLineTrend},
+		},
+	})
+	assert.False(t, ignoredReport.Passed)
+	require.Len(t, ignoredReport.Scenarios, 2)
+	assert.Contains(t, ignoredReport.Scenarios[1].Detail, "missing spec and PNG")
+}
+
+func TestRunSuite_OutDirPrecedenceOnDuplicateBasename(t *testing.T) {
+	t.Parallel()
+	ws := t.TempDir()
+
+	// Invalid duplicate in an alphabetically earlier directory (a_backup/).
+	writeFile(t, filepath.Join(ws, "a_backup", "01-latency.vl.json"), `{"mark":"arc"}`)
+	require.NoError(t, os.MkdirAll(filepath.Join(ws, "a_backup"), 0o755))
+	writeTestPNG(t, filepath.Join(ws, "a_backup", "01-latency.png"), 400, 200, true)
+
+	// Valid artifact in outDir (charts/) must take precedence.
+	writeFile(t, filepath.Join(ws, "charts", "01-latency.vl.json"), `{
+		"title": "Latency Trend",
+		"background": "#181825",
+		"mark": "line",
+		"encoding": {"x": {"field": "date", "type": "temporal"}, "y": {"field": "ms", "type": "quantitative"}}
+	}`)
+	require.NoError(t, os.MkdirAll(filepath.Join(ws, "charts"), 0o755))
+	writeTestPNG(t, filepath.Join(ws, "charts", "01-latency.png"), 1200, 600, false)
+
+	report := datavizgrader.RunSuite(t.Context(), datavizgrader.SuiteConfig{
+		Spec:         "precedence",
+		WorkspaceDir: ws,
+		OutputDir:    "charts",
+		ToolRunner:   noopToolRunner,
+		Scenarios: []datavizgrader.ScenarioSpec{
+			{ID: "01", Name: "Latency", Prefix: "01-latency", Kind: datavizgrader.KindLineTrend},
+		},
+	})
+	assert.True(t, report.Passed, "report: %+v", report)
+	assert.Equal(t, 2, report.PassedCount)
+}

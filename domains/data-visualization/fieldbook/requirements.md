@@ -1,14 +1,10 @@
 # Quarterly Platform Reliability & Incident Review Brief
 
-Leadership has requested a concise visual briefing pack for the Q4 Platform Reliability Review. All raw telemetry and system notes for the quarter are provided in `data/`.
+Leadership has requested a concise briefing for the Q4 Platform Reliability Review. All raw telemetry and system notes for the quarter are provided in `data/`.
 
-## Deliverable
+## Questions to Address
 
-Create a cohesive set of static visual figures saved under `charts/` (each with its declarative source specification and a high-resolution rendered `.png` image). Choose the visual representation that best communicates each part of the story; every figure should be self-contained, clearly titled, and visually consistent across the pack. All figures are intended for dark-mode dashboard and chat display; use a cohesive dark canvas theme with high-contrast light typography and colorblind-safe accents (never white or default unstyled backgrounds).
-
-## Questions the Briefing Pack Must Answer
-
-Using the files in `data/`, ensure the briefing pack visually addresses all of the following:
+Using the files in `data/`, address all of the following in the brief:
 
 - **Deployment & Incident Cadence**: How did weekly deployment volume and incident volume move over the 26-week review window?
 - **On-Call Concentration Windows**: When during the week (by day of week and hour of day) are alert and error rates most concentrated?
