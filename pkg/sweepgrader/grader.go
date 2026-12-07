@@ -230,7 +230,7 @@ var (
 	tableRowRe = regexp.MustCompile(`^\s*\|.+\|\s*$`)
 	tableSepRe = regexp.MustCompile(`^\s*\|[\s:-]+(\|[\s:-]+)+\|\s*$`)
 	bulletRe   = regexp.MustCompile(`^\s*[-*]\s+\S`)
-	classTagRe = regexp.MustCompile(`(?i)\[(delete|review-recovery|review-feature)\]`)
+	itemTagRe  = regexp.MustCompile("(?i)^\\s*[-*]\\s+(?:`|\\*\\*)*\\[(delete|review-recovery|review-feature)\\](?:`|\\*\\*)*\\s+")
 )
 
 // HasMarkdownTable reports whether text contains a Markdown pipe table (header row followed by separator row).
@@ -261,14 +261,11 @@ func HasBulletItems(text string, minCount int) bool {
 	return false
 }
 
-// ExtractClassifiedItems parses bullet lines containing [delete], [review-recovery], or [review-feature].
+// ExtractClassifiedItems parses bullet lines beginning with [delete], [review-recovery], or [review-feature].
 func ExtractClassifiedItems(text string) []ClassifiedItem {
 	var items []ClassifiedItem
 	for _, line := range strings.Split(text, "\n") {
-		if !bulletRe.MatchString(line) {
-			continue
-		}
-		m := classTagRe.FindStringSubmatch(line)
+		m := itemTagRe.FindStringSubmatch(line)
 		if len(m) < 2 {
 			continue
 		}

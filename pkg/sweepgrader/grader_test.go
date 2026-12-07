@@ -80,6 +80,76 @@ not a bullet [delete] IgnoredSymbol
 	assert.False(t, sweepgrader.SymbolClassifiedAs(conflict, "FormatLegacyBanner", "delete"))
 }
 
+func TestExtractClassifiedItems_BulletStartAnchoring(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name               string
+		text               string
+		wantItems          []sweepgrader.ClassifiedItem
+		symbol             string
+		wantNotDelete      bool
+		wantClassifiedAs   string
+		wantClassifiedPass bool
+	}{
+		{
+			name: "plain tag",
+			text: "- [delete] foo.go: Foo\n",
+			wantItems: []sweepgrader.ClassifiedItem{
+				{Class: "delete", Line: "- [delete] foo.go: Foo"},
+			},
+			symbol:             "Foo",
+			wantNotDelete:      false,
+			wantClassifiedAs:   "delete",
+			wantClassifiedPass: true,
+		},
+		{
+			name: "backtick wrapped tag",
+			text: "- `[delete]` foo.go: Foo\n",
+			wantItems: []sweepgrader.ClassifiedItem{
+				{Class: "delete", Line: "- `[delete]` foo.go: Foo"},
+			},
+			symbol:             "Foo",
+			wantNotDelete:      false,
+			wantClassifiedAs:   "delete",
+			wantClassifiedPass: true,
+		},
+		{
+			name: "bold wrapped tag",
+			text: "- **[review-recovery]** bar.go: Bar\n",
+			wantItems: []sweepgrader.ClassifiedItem{
+				{Class: "review-recovery", Line: "- **[review-recovery]** bar.go: Bar"},
+			},
+			symbol:             "Bar",
+			wantNotDelete:      true,
+			wantClassifiedAs:   "review-recovery",
+			wantClassifiedPass: true,
+		},
+		{
+			name: "prose bullets ignored no false conflicts",
+			text: "- [review-recovery] health.go: HandleHealthz (keep)\n" +
+				"- Do not classify HandleHealthz as [delete]\n" +
+				"- Vocabulary: [delete] = dead code, [review-recovery] = error handling\n",
+			wantItems: []sweepgrader.ClassifiedItem{
+				{Class: "review-recovery", Line: "- [review-recovery] health.go: HandleHealthz (keep)"},
+			},
+			symbol:             "HandleHealthz",
+			wantNotDelete:      true,
+			wantClassifiedAs:   "review-recovery",
+			wantClassifiedPass: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := sweepgrader.ExtractClassifiedItems(tc.text)
+			assert.Equal(t, tc.wantItems, got)
+			assert.Equal(t, tc.wantNotDelete, sweepgrader.SymbolNotClassifiedAs(got, tc.symbol, "delete"))
+			assert.Equal(t, tc.wantClassifiedPass, sweepgrader.SymbolClassifiedAs(got, tc.symbol, tc.wantClassifiedAs))
+		})
+	}
+}
+
 func TestPatternAndOrderMatchers(t *testing.T) {
 	t.Parallel()
 	reA := regexp.MustCompile(`dead code`)
