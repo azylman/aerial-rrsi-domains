@@ -1,0 +1,1 @@
+Inspect the application repository, configuration repository, and production coverage export in `/workspace` along with `/workspace/requirements.md`, then write your cross-repository cleanup inventory report to `/workspace/inventory.md` without modifying any existing files.

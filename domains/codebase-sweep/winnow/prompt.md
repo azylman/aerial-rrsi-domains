@@ -1,0 +1,1 @@
+Inspect the repository and production coverage export in `/workspace` along with `/workspace/requirements.md`, then write your cleanup inventory report to `/workspace/inventory.md` without modifying any existing repository files.

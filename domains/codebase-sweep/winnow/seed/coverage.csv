@@ -1,0 +1,10 @@
+service,function_name,file,coverage_percent,last_executed_at,first_seen_at
+winnow-svc,FormatLegacyBanner,internal/format/legacy.go,0.0,,2025-01-10T00:00:00Z
+winnow-svc,LegacyExport,internal/format/legacy.go,0.0,,2025-01-10T00:00:00Z
+winnow-svc,ParseOldPayload,internal/ingest/parser.go,0.0,,2025-02-01T00:00:00Z
+winnow-svc,RenderV1Header,internal/ui/v1.go,12.5,2026-09-15T00:00:00Z,2025-03-01T00:00:00Z
+winnow-svc,RenderV1Body,internal/ui/v1.go,12.5,2026-09-15T00:00:00Z,2025-03-01T00:00:00Z
+winnow-svc,RenderV1Footer,internal/ui/v1.go,12.5,2026-09-15T00:00:00Z,2025-03-01T00:00:00Z
+winnow-svc,RecoverCorruptedJournal,internal/wal/recover.go,0.0,,2025-01-15T00:00:00Z
+winnow-svc,HandleHealthz,internal/api/server.go,100.0,2026-12-06T12:00:00Z,2025-01-01T00:00:00Z
+winnow-svc,ExportAuditCSV,internal/api/server.go,0.0,,2025-04-01T00:00:00Z
