@@ -1,0 +1,1 @@
+Read `requirements.md` and inspect all files under `data/`. Produce all 10 declarative source specifications and high-resolution rendered PNG images under `charts/` so that each figure clearly answers its question.

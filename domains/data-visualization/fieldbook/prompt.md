@@ -1,0 +1,1 @@
+Read `requirements.md` and inspect the telemetry and system notes in `data/`. Produce a cohesive visual briefing pack under `charts/` (declarative source specs plus rendered high-resolution PNG images) that answers every question in the quarterly reliability review brief.

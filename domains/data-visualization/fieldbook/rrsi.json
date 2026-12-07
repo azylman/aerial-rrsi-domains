@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "skill": "data-visualization",
+  "spec": "requirements.md",
+  "prompt_file": "prompt.md",
+  "seed_dir": "seed",
+  "verifier": "fieldbook-grader",
+  "critic_denylist": [
+    "fieldbook",
+    "fieldbook-grader",
+    "chartbook",
+    "chartbook-grader",
+    "weekly_deploys_incidents",
+    "reliability_grid",
+    "error_budget_bridge",
+    "region_memory_timeseries",
+    "webhook_delivery_notes"
+  ],
+  "split": "ood"
+}

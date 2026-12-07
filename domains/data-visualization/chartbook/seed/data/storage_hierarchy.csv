@@ -1,0 +1,17 @@
+team,service,storage_gb
+Platform,prometheus-tsdb,4200
+Platform,loki-log-chunks,3150
+Platform,trace-parquet-store,1840
+Platform,artifact-registry,1420
+Commerce,orders-postgres,2680
+Commerce,catalog-media-cache,1950
+Commerce,cart-session-snapshots,640
+Commerce,checkout-audit-log,890
+Data,clickstream-raw-lake,5400
+Data,feature-store-offline,2310
+Data,ml-model-checkpoints,1760
+Data,warehouse-staging,1120
+Security,siem-event-archive,2100
+Security,waf-edge-captures,980
+Security,vault-audit-trail,410
+Security,vuln-scan-reports,320

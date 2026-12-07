@@ -1,0 +1,8 @@
+component,delta_minutes,category
+Quarterly Budget,432.0,total
+DB Failover Outage,-118.5,burn
+CDN TLS Misconfig,-74.0,burn
+Queue Backlog Stall,-52.5,burn
+Canary Auto-Rollback Credit,35.0,recovery
+Auth Cache Stampede,-41.0,burn
+Remaining Budget,181.0,total

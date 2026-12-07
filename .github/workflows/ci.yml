@@ -35,7 +35,7 @@ jobs:
 
           root = pathlib.Path("domains")
           manifests = sorted(root.glob("*/*/rrsi.json"))
-          assert len(manifests) == 32, f"expected 32 manifests, found {len(manifests)}"
+          assert len(manifests) == 34, f"expected 34 manifests, found {len(manifests)}"
           verifier_re = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
           for mpath in manifests:
               data = json.loads(mpath.read_text())
@@ -176,6 +176,14 @@ jobs:
           - image: rrsi-domain-incident-triage-drift
             domain_dir: domains/incident-triage/drift
             verifier_pkg: cmd/drift-grader
+          - image: rrsi-domain-data-visualization-chartbook
+            domain_dir: domains/data-visualization/chartbook
+            dockerfile: Dockerfile.dataviz
+            verifier_pkg: cmd/chartbook-grader
+          - image: rrsi-domain-data-visualization-fieldbook
+            domain_dir: domains/data-visualization/fieldbook
+            dockerfile: Dockerfile.dataviz
+            verifier_pkg: cmd/fieldbook-grader
     steps:
       - uses: actions/checkout@v4
 
