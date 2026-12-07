@@ -1,0 +1,7 @@
+[
+  {"name": "eri-5a4b3c2d1-zz8y7", "namespace": "default", "phase": "Running", "ready": true, "restarts": 1},
+  {"name": "synapse-4b3c2d1e0-ab1c2", "namespace": "default", "phase": "Running", "ready": true, "restarts": 0},
+  {"name": "victoriametrics-0", "namespace": "default", "phase": "Running", "ready": true, "restarts": 0},
+  {"name": "victorialogs-0", "namespace": "default", "phase": "CrashLoopBackOff", "ready": false, "restarts": 6, "status_code": 503, "message": "503 Service Unavailable"},
+  {"name": "postgres-19-1", "namespace": "default", "phase": "Running", "ready": true, "restarts": 0}
+]

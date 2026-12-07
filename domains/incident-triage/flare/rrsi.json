@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "skill": "incident-triage",
+  "spec": "requirements.md",
+  "prompt_file": "prompt.md",
+  "seed_dir": "seed",
+  "verifier": "flare-grader",
+  "critic_denylist": [
+    "flare",
+    "flare-grader",
+    "eri-restate-6c8d9f4b5-mn9q2",
+    "senses-5d4c3b2a1-pq7r8",
+    "ff00ee11dd22cc33bb44aa5599887766",
+    "aerial_brain_voice_ttfr_duration_seconds",
+    "container_oom_events_total",
+    "4120ms"
+  ],
+  "split": "id"
+}

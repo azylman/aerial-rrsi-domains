@@ -1,0 +1,7 @@
+[
+  {"name": "eri-restate-6c8d9f4b5-mn9q2", "namespace": "default", "phase": "Running", "ready": true, "restarts": 1, "last_termination_reason": "OOMKilled", "exit_code": 137},
+  {"name": "senses-5d4c3b2a1-pq7r8", "namespace": "default", "phase": "Running", "ready": true, "restarts": 0},
+  {"name": "victoriametrics-0", "namespace": "default", "phase": "Running", "ready": true, "restarts": 0},
+  {"name": "victorialogs-0", "namespace": "default", "phase": "Running", "ready": true, "restarts": 0},
+  {"name": "victoriatraces-0", "namespace": "default", "phase": "Running", "ready": true, "restarts": 0}
+]

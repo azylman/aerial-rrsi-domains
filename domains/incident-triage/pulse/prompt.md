@@ -1,0 +1,1 @@
+Investigate the incident described in `/workspace/requirements.md` using the telemetry snapshots under `/workspace/telemetry/`, then write your ordered diagnostic queries to `/workspace/queries.json` and your user-facing Discord incident summary to `/workspace/postmortem.md`.

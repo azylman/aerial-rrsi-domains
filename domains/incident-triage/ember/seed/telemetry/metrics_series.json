@@ -1,0 +1,15 @@
+{
+  "timestamp_utc": "2026-12-06T07:30:00Z",
+  "series": [
+    {
+      "metric": "kube_pod_container_status_restarts_total",
+      "labels": {"pod": "eri-5a4b3c2d1-zz8y7", "container": "eri"},
+      "samples": [[1796541900, 0], [1796542200, 1]]
+    },
+    {
+      "metric": "aerial_discord_delivery_errors_total",
+      "labels": {"service": "eri", "code": "50083"},
+      "samples": [[1796541900, 0], [1796542200, 3]]
+    }
+  ]
+}

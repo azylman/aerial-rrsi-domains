@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "skill": "incident-triage",
+  "spec": "requirements.md",
+  "prompt_file": "prompt.md",
+  "seed_dir": "seed",
+  "verifier": "ember-grader",
+  "critic_denylist": [
+    "ember",
+    "ember-grader",
+    "eri-5a4b3c2d1-zz8y7",
+    "11223344-5566-4777-8888-99990000aaaa",
+    "aerial_discord_delivery_errors_total",
+    "50083",
+    "Thread is archived"
+  ],
+  "split": "ood"
+}

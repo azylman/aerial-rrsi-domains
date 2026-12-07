@@ -1,0 +1,27 @@
+{
+  "timestamp_utc": "2026-12-06T05:02:16Z",
+  "epoch_seconds": 1796533336,
+  "series": [
+    {
+      "metric": "aerial_pre_turn_webhook_duration_seconds_bucket",
+      "labels": {"service": "eri", "channel": "general", "le": "5.0"},
+      "samples": [[1796533276, 12], [1796533336, 12]]
+    },
+    {
+      "metric": "aerial_pre_turn_webhook_duration_seconds_bucket",
+      "labels": {"service": "eri", "channel": "general", "le": "+Inf"},
+      "samples": [[1796533276, 12], [1796533336, 15]]
+    },
+    {
+      "metric": "aerial_pre_turn_webhook_duration_seconds_sum",
+      "labels": {"service": "eri", "channel": "general"},
+      "samples": [[1796533276, 4.2], [1796533336, 19.8]]
+    },
+    {
+      "metric": "aerial_pre_turn_webhook_duration_seconds_count",
+      "labels": {"service": "eri", "channel": "general"},
+      "samples": [[1796533276, 12], [1796533336, 15]]
+    }
+  ],
+  "observed_spike_seconds": 5.2
+}

@@ -1,0 +1,8 @@
+{
+  "trace_id": "ff00ee11dd22cc33bb44aa5599887766",
+  "spans": [
+    {"service": "ngf:default:lan-gateway", "operation": "POST /voice/ask", "duration_ms": 4810},
+    {"service": "eri", "operation": "VoiceSession.Handle", "duration_ms": 4760},
+    {"service": "senses", "operation": "TTS.Synthesize", "duration_ms": 4120}
+  ]
+}
