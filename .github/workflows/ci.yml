@@ -164,6 +164,15 @@ jobs:
           - image: rrsi-domain-codebase-sweep-reap
             domain_dir: domains/codebase-sweep/reap
             verifier_pkg: cmd/reap-grader
+          - image: rrsi-domain-incident-triage-pulse
+            domain_dir: domains/incident-triage/pulse
+            verifier_pkg: cmd/pulse-grader
+          - image: rrsi-domain-incident-triage-flare
+            domain_dir: domains/incident-triage/flare
+            verifier_pkg: cmd/flare-grader
+          - image: rrsi-domain-incident-triage-ember
+            domain_dir: domains/incident-triage/ember
+            verifier_pkg: cmd/ember-grader
     steps:
       - uses: actions/checkout@v4
 
