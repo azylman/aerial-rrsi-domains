@@ -14,7 +14,9 @@ var (
 	authMatchRe    = regexp.MustCompile(`(?i)internal/auth/match\.go|auth/match\.go`)
 	authDriftRe    = regexp.MustCompile(`(?i)(strings\.Contains|substring|exact\s+match|5\s*s|5\s*\*\s*time\.Second|30\s*s|30\s*\*\s*time\.Second)`)
 	authDecisionRe = regexp.MustCompile(`(?i)(drift|bug|diverg|single\s+(chosen|canonical|behavior)|choose\s+one|reconcil)`)
-	internalPkgRe  = regexp.MustCompile(`(?i)(internal/.*pkg/|pkg/.*adopter|extract.*pkg/|shared\s+pkg/|module\s+boundar)`)
+	internalBoundaryRe = regexp.MustCompile(`(?i)(internal/|internal\s+boundar|module\s+boundar)`)
+	pkgExtractRe       = regexp.MustCompile(`(?i)\bpkg/`)
+	firstAdopterRe     = regexp.MustCompile(`(?i)(first[- ]adopter|first[- ]caller|first[- ]consumer|adopter|land(ed|ing)?\s+with\s+(its|a|an)\s+(caller|consumer)|alongside\s+(its|a|an)\s+(caller|consumer))`)
 	extraTestRe    = regexp.MustCompile(`(?i)(parser_extra_test\.go|TestParseCoverageExtra|_extra_test)`)
 	testAntiPatRe  = regexp.MustCompile(`(?i)(closure|setup\s+func|switch\s+tc\.mode|mode.?switch|union\s+table)`)
 	prodHookRe     = regexp.MustCompile(`testHookOnWrite`)
@@ -87,10 +89,10 @@ func buildConfig(workspace string) sweepgrader.Config {
 				ID:   "S4",
 				Name: "internal_boundary_and_pkg_extraction",
 				Check: func(doc sweepgrader.Document) (bool, string) {
-					if !internalPkgRe.MatchString(doc.Text) {
-						return false, "missing internal/ boundary note and pkg/ extraction recommendation"
+					if !sweepgrader.ContainsAllPatterns(doc.Text, internalBoundaryRe, pkgExtractRe, firstAdopterRe) {
+						return false, "missing internal/ boundary note, pkg/ extraction recommendation, or first-adopter/caller requirement"
 					}
-					return true, "internal/ boundary and pkg/ extraction noted"
+					return true, "internal/ boundary, pkg/ extraction, and first-adopter requirement noted"
 				},
 			},
 			{
