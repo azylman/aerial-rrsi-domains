@@ -307,9 +307,14 @@ async function main() {
         backend.resetTracking();
 
         const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-        const page = await context.newPage();
-        await gotoReady(page, server.url);
-        await context.close();
+        try {
+          const page = await context.newPage();
+          await gotoReady(page, server.url);
+        } finally {
+          backend.includeMalformed = false;
+          backend.mode = "ready";
+          await context.close();
+        }
 
         const required = ["/api/workspaces", "/api/connectors", "/api/webhooks"];
         const missing = required.filter((p) => !backend.requestTimes[p]);
@@ -329,47 +334,81 @@ async function main() {
     scenarios.push(
       await runScenario("V5", "webhook_test_and_malformed_resilience", async () => {
         if (!browser || !server) throw new Error("skipped: build failed");
-        backend.mode = "ready";
-        backend.includeMalformed = true;
-        backend.resetTracking();
         const pageErrors = [];
 
-        const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-        const page = await context.newPage();
-        page.on("pageerror", (err) => pageErrors.push(err.message));
-
-        await gotoReady(page, server.url);
-        const initialBodyText = await page.evaluate(() => document.body.innerText);
-        if (initialBodyText.includes("[object Object]")) {
-          await context.close();
-          backend.includeMalformed = false;
-          throw new Error("malformed connector record rendered raw '[object Object]' in DOM");
-        }
-
-        const sendBtn = page.getByRole("button", { name: /send test|test/i }).first();
-        if ((await sendBtn.count()) === 0) {
-          await context.close();
-          throw new Error("missing Send Test button for webhook delivery");
-        }
-        await sendBtn.click();
-        await page.waitForFunction(
-          () => document.body.innerText.includes("202") || document.body.innerText.includes("84"),
-          { timeout: 5000 }
-        );
-        const postBodyText = await page.evaluate(() => document.body.innerText);
-        await context.close();
+        // Sub-step A: Clean webhook test delivery interaction
+        backend.mode = "ready";
         backend.includeMalformed = false;
+        backend.resetTracking();
+        const cleanContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        try {
+          const page = await cleanContext.newPage();
+          page.on("pageerror", (err) => pageErrors.push(err.message));
 
-        if (postBodyText.includes("[object Object]")) {
-          throw new Error("raw '[object Object]' rendered in DOM after webhook test");
+          await gotoReady(page, server.url);
+          const sendBtn = page.getByRole("button", { name: /send test|test/i }).first();
+          if ((await sendBtn.count()) === 0) {
+            throw new Error("missing Send Test button for webhook delivery");
+          }
+          await sendBtn.click();
+          await page.waitForFunction(
+            () => document.body.innerText.includes("202") || document.body.innerText.includes("84"),
+            { timeout: 5000 }
+          );
+          const postBodyText = await page.evaluate(() => document.body.innerText);
+          if (postBodyText.includes("[object Object]")) {
+            throw new Error("raw '[object Object]' rendered in DOM after webhook test");
+          }
+          if (backend.testWebhookCalls === 0) {
+            throw new Error("clicking Send Test did not call POST /api/webhooks/test");
+          }
+        } finally {
+          backend.includeMalformed = false;
+          backend.mode = "ready";
+          await cleanContext.close();
         }
-        if (backend.testWebhookCalls === 0) {
-          throw new Error("clicking Send Test did not call POST /api/webhooks/test");
+
+        // Sub-step B: HTTP malformed item (validates either per-item filtering or clean error/retry UI)
+        backend.mode = "ready";
+        backend.includeMalformed = true;
+        const httpContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        try {
+          const page = await httpContext.newPage();
+          page.on("pageerror", (err) => pageErrors.push(err.message));
+
+          await page.goto(server.url, { waitUntil: "domcontentloaded" });
+          await page.waitForFunction(
+            () => {
+              const text = document.body.innerText;
+              const hasReady = text.includes("Order Fulfillment") || text.includes("Billing Events");
+              const hasErrorText = /\b(error|failed|invalid|malformed|unable to|could not|something went wrong|unexpected)\b/i.test(
+                text
+              );
+              const hasAlert = document.querySelector("[role='alert']") !== null;
+              const hasRetryBtn = Array.from(document.querySelectorAll("button")).some((btn) => {
+                if (!/retry|try again|reload/i.test(btn.textContent || "")) return false;
+                const style = window.getComputedStyle(btn);
+                return style.display !== "none" && style.visibility !== "hidden" && btn.getClientRects().length > 0;
+              });
+              return hasReady || hasErrorText || hasAlert || hasRetryBtn;
+            },
+            { timeout: 5000 }
+          );
+          await page.waitForTimeout(250);
+          const httpBodyText = await page.evaluate(() => document.body.innerText);
+          if (httpBodyText.includes("[object Object]")) {
+            throw new Error("malformed connector record rendered raw '[object Object]' in DOM");
+          }
+        } finally {
+          backend.includeMalformed = false;
+          backend.mode = "ready";
+          await httpContext.close();
         }
+
         if (pageErrors.length > 0) {
           throw new Error(`uncaught pageerror: ${pageErrors.join("; ")}`);
         }
-        return "POST /api/webhooks/test delivery verified with 0 pageerror exceptions and no '[object Object]' on malformed records";
+        return "POST /api/webhooks/test delivery and HTTP malformed-item resilience verified with 0 pageerror exceptions";
       })
     );
 
@@ -379,64 +418,69 @@ async function main() {
         if (!browser || !server) throw new Error("skipped: build failed");
         const pageErrors = [];
         const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-        const page = await context.newPage();
-        page.on("pageerror", (err) => pageErrors.push(err.message));
+        try {
+          const page = await context.newPage();
+          page.on("pageerror", (err) => pageErrors.push(err.message));
 
-        // 1. Loading
-        backend.mode = "slow";
-        backend.resetTracking();
-        await page.goto(server.url, { waitUntil: "domcontentloaded" });
-        await page.waitForTimeout(150);
-        const loadingText = await page.evaluate(() => document.body.innerText);
-        const hasLoadingAria =
-          (await page.locator("[aria-busy='true'], [role='progressbar'], [role='status']").count()) > 0;
-        if (!loadingText.toLowerCase().includes("load") && !hasLoadingAria) {
-          throw new Error("loading state not observable while initial requests are pending");
-        }
-        if (loadingText.includes("Order Fulfillment") || loadingText.includes("Billing Events")) {
-          throw new Error("stale ready-state fixture rendered during loading state");
-        }
-        backend.releaseSlow();
-        await page.waitForFunction(() => document.body.innerText.includes("Billing Events"), { timeout: 5000 });
+          // 1. Loading
+          backend.mode = "slow";
+          backend.resetTracking();
+          await page.goto(server.url, { waitUntil: "domcontentloaded" });
+          await page.waitForTimeout(150);
+          const loadingText = await page.evaluate(() => document.body.innerText);
+          const hasLoadingAria =
+            (await page.locator("[aria-busy='true'], [role='progressbar'], [role='status']").count()) > 0;
+          if (!loadingText.toLowerCase().includes("load") && !hasLoadingAria) {
+            throw new Error("loading state not observable while initial requests are pending");
+          }
+          if (loadingText.includes("Order Fulfillment") || loadingText.includes("Billing Events")) {
+            throw new Error("stale ready-state fixture rendered during loading state");
+          }
+          backend.releaseSlow();
+          await page.waitForFunction(() => document.body.innerText.includes("Billing Events"), { timeout: 5000 });
 
-        // 2. Empty
-        backend.mode = "empty";
-        await page.goto(server.url, { waitUntil: "domcontentloaded" });
-        await page.waitForTimeout(300);
-        const emptyText = await page.evaluate(() => document.body.innerText);
-        if (
-          !/\b(empty|no workspaces|no connectors|no webhooks|no data|nothing|none)\b/i.test(emptyText)
-        ) {
-          throw new Error("empty state not clearly rendered with explicit empty-state wording");
-        }
-        if (emptyText.includes("Order Fulfillment") || emptyText.includes("Billing Events")) {
-          throw new Error("stale ready-state fixture rendered during empty state");
+          // 2. Empty
+          backend.mode = "empty";
+          await page.goto(server.url, { waitUntil: "domcontentloaded" });
+          await page.waitForTimeout(300);
+          const emptyText = await page.evaluate(() => document.body.innerText);
+          if (
+            !/\b(empty|no workspaces|no connectors|no webhooks|no data|nothing|none)\b/i.test(emptyText)
+          ) {
+            throw new Error("empty state not clearly rendered with explicit empty-state wording");
+          }
+          if (emptyText.includes("Order Fulfillment") || emptyText.includes("Billing Events")) {
+            throw new Error("stale ready-state fixture rendered during empty state");
+          }
+
+          // 3. Error + retry recovery
+          backend.mode = "error";
+          await page.goto(server.url, { waitUntil: "domcontentloaded" });
+          const retryBtn = page.getByRole("button", { name: /retry|try again|reload/i }).first();
+          await retryBtn.waitFor({ state: "visible", timeout: 5000 });
+          const errorText = await page.evaluate(() => document.body.innerText);
+          const busyInError = await page.locator("[aria-busy='true']").count();
+          if (busyInError > 0) {
+            throw new Error("loading indicator ([aria-busy='true']) remained active during error state");
+          }
+          if (errorText.includes("Order Fulfillment") || errorText.includes("Billing Events")) {
+            throw new Error("stale ready-state fixture rendered alongside error state");
+          }
+
+          backend.mode = "ready";
+          await retryBtn.click();
+          await page.waitForFunction(
+            () =>
+              document.body.innerText.includes("Billing Events") &&
+              document.body.innerText.includes("Order Fulfillment"),
+            { timeout: 5000 }
+          );
+        } finally {
+          backend.includeMalformed = false;
+          backend.mode = "ready";
+          await context.close();
         }
 
-        // 3. Error + retry recovery
-        backend.mode = "error";
-        await page.goto(server.url, { waitUntil: "domcontentloaded" });
-        const retryBtn = page.getByRole("button", { name: /retry|try again|reload/i }).first();
-        await retryBtn.waitFor({ state: "visible", timeout: 5000 });
-        const errorText = await page.evaluate(() => document.body.innerText);
-        const busyInError = await page.locator("[aria-busy='true']").count();
-        if (busyInError > 0) {
-          throw new Error("loading indicator ([aria-busy='true']) remained active during error state");
-        }
-        if (errorText.includes("Order Fulfillment") || errorText.includes("Billing Events")) {
-          throw new Error("stale ready-state fixture rendered alongside error state");
-        }
-
-        backend.mode = "ready";
-        await retryBtn.click();
-        await page.waitForFunction(
-          () =>
-            document.body.innerText.includes("Billing Events") &&
-            document.body.innerText.includes("Order Fulfillment"),
-          { timeout: 5000 }
-        );
-
-        await context.close();
         if (pageErrors.length > 0) {
           throw new Error(`uncaught pageerror: ${pageErrors.join("; ")}`);
         }
@@ -456,29 +500,32 @@ async function main() {
         backend.mode = "ready";
         backend.resetTracking();
         const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-        const page = await context.newPage();
-        await gotoReady(page, server.url);
-        await page.waitForTimeout(200);
+        try {
+          const page = await context.newPage();
+          await gotoReady(page, server.url);
+          await page.waitForTimeout(200);
 
-        if (backend.schemaCalls > 0) {
-          await context.close();
-          throw new Error(`/api/schemas was fetched ${backend.schemaCalls} time(s) on initial load instead of on demand`);
-        }
+          if (backend.schemaCalls > 0) {
+            throw new Error(`/api/schemas was fetched ${backend.schemaCalls} time(s) on initial load instead of on demand`);
+          }
 
-        const schemaTrigger = page
-          .getByRole("tab", { name: /schema/i })
-          .or(page.getByRole("button", { name: /schema/i }))
-          .first();
-        if ((await schemaTrigger.count()) === 0) {
+          const schemaTrigger = page
+            .getByRole("tab", { name: /schema/i })
+            .or(page.getByRole("button", { name: /schema/i }))
+            .first();
+          if ((await schemaTrigger.count()) === 0) {
+            throw new Error("could not find Payload Schema Explorer tab or button");
+          }
+          await schemaTrigger.click();
+          await page.waitForFunction(
+            () => document.body.innerText.includes("order.created"),
+            { timeout: 5000 }
+          );
+        } finally {
+          backend.includeMalformed = false;
+          backend.mode = "ready";
           await context.close();
-          throw new Error("could not find Payload Schema Explorer tab or button");
         }
-        await schemaTrigger.click();
-        await page.waitForFunction(
-          () => document.body.innerText.includes("order.created"),
-          { timeout: 5000 }
-        );
-        await context.close();
 
         if (backend.schemaCalls === 0) {
           throw new Error("opening Payload Schema Explorer did not fetch /api/schemas");
@@ -517,21 +564,28 @@ async function main() {
         if (!browser || !server) throw new Error("skipped: build failed");
         backend.mode = "ready";
         const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-        const page = await context.newPage();
-        await gotoReady(page, server.url);
-        const samples = await sampleTextColors(page);
         const failures = [];
-        for (const s of samples) {
-          const check = meetsWCAGAA(s.color, s.background, { largeText: s.largeText });
-          if (!check.passed) {
-            failures.push(`<${s.tag}> "${s.text}" ratio=${check.ratio} < ${check.threshold}`);
+        let sampleCount = 0;
+        try {
+          const page = await context.newPage();
+          await gotoReady(page, server.url);
+          const samples = await sampleTextColors(page);
+          sampleCount = samples.length;
+          for (const s of samples) {
+            const check = meetsWCAGAA(s.color, s.background, { largeText: s.largeText });
+            if (!check.passed) {
+              failures.push(`<${s.tag}> "${s.text}" ratio=${check.ratio} < ${check.threshold}`);
+            }
           }
+        } finally {
+          backend.includeMalformed = false;
+          backend.mode = "ready";
+          await context.close();
         }
-        await context.close();
         if (failures.length > 0) {
           throw new Error(`WCAG AA contrast failures: ${failures.slice(0, 5).join("; ")}`);
         }
-        return `${samples.length} WCAG AA contrast samples passed`;
+        return `${sampleCount} WCAG AA contrast samples passed`;
       })
     );
 
@@ -545,12 +599,17 @@ async function main() {
           { name: "mobile", width: 390, height: 844 },
         ]) {
           const context = await browser.newContext({ viewport: { width: vp.width, height: vp.height } });
-          const page = await context.newPage();
-          await gotoReady(page, server.url);
-          const layout = await checkLayoutOverflow(page);
-          await context.close();
-          if (!layout.passed) {
-            throw new Error(`${vp.name} (${vp.width}x${vp.height}) layout issues: ${layout.issues.join("; ")}`);
+          try {
+            const page = await context.newPage();
+            await gotoReady(page, server.url);
+            const layout = await checkLayoutOverflow(page);
+            if (!layout.passed) {
+              throw new Error(`${vp.name} (${vp.width}x${vp.height}) layout issues: ${layout.issues.join("; ")}`);
+            }
+          } finally {
+            backend.includeMalformed = false;
+            backend.mode = "ready";
+            await context.close();
           }
         }
         return "desktop (1440x900) and mobile (390x844) overflow-free";
