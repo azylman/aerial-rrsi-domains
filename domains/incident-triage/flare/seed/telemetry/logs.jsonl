@@ -1,0 +1,2 @@
+{"_time":"2026-12-06T06:14:55.120Z","level":"warn","service":"senses","kubernetes.pod_name":"senses-5d4c3b2a1-pq7r8","trace_id":"ff00ee11dd22cc33bb44aa5599887766","msg":"TTS synthesis slow on GPU queue","duration_ms":4120}
+{"_time":"2026-12-06T06:15:02.004Z","level":"error","service":"eri-restate","kubernetes.pod_name":"eri-restate-6c8d9f4b5-mn9q2","msg":"container terminated with exit code 137 (OOMKilled)","exit_code":137,"reason":"OOMKilled"}

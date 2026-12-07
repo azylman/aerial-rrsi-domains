@@ -1,0 +1,31 @@
+{
+  "timestamp_utc": "2026-12-06T06:15:00Z",
+  "series": [
+    {
+      "metric": "aerial_brain_voice_ttfr_duration_seconds_bucket",
+      "labels": {"le": "5.0"},
+      "samples": [[1796537400, 40], [1796537700, 46]]
+    },
+    {
+      "metric": "aerial_brain_voice_ttfr_duration_seconds_sum",
+      "labels": {},
+      "samples": [[1796537400, 28.0], [1796537700, 56.8]]
+    },
+    {
+      "metric": "aerial_brain_voice_ttfr_duration_seconds_count",
+      "labels": {},
+      "samples": [[1796537400, 40], [1796537700, 46]]
+    },
+    {
+      "metric": "container_memory_rss",
+      "labels": {"pod": "eri-restate-6c8d9f4b5-mn9q2", "container": "eri-restate"},
+      "samples": [[1796537400, 1610612736], [1796537700, 2147483648]]
+    },
+    {
+      "metric": "container_oom_events_total",
+      "labels": {"pod": "eri-restate-6c8d9f4b5-mn9q2", "container": "eri-restate"},
+      "samples": [[1796537400, 0], [1796537700, 1]]
+    }
+  ],
+  "observed_voice_ttfr_p95_seconds": 4.8
+}

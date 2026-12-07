@@ -1,0 +1,7 @@
+[
+  {"name": "eri-7f9b8c6d4-xk2p9", "namespace": "default", "phase": "Running", "ready": true, "restarts": 0},
+  {"name": "victoriametrics-0", "namespace": "default", "phase": "Running", "ready": true, "restarts": 0},
+  {"name": "victorialogs-0", "namespace": "default", "phase": "Running", "ready": true, "restarts": 0},
+  {"name": "victoriatraces-0", "namespace": "default", "phase": "Running", "ready": true, "restarts": 0},
+  {"name": "postgres-19-1", "namespace": "default", "phase": "Running", "ready": true, "restarts": 0}
+]

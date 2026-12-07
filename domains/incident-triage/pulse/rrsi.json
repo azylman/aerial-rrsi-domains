@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "skill": "incident-triage",
+  "spec": "requirements.md",
+  "prompt_file": "prompt.md",
+  "seed_dir": "seed",
+  "verifier": "pulse-grader",
+  "critic_denylist": [
+    "pulse",
+    "pulse-grader",
+    "1579000000000000000",
+    "eri-7f9b8c6d4-xk2p9",
+    "a1b2c3d4e5f607080910111213141516",
+    "9d4e8f12-3b7a-4c1d-8e2f-0123456789ab",
+    "aerial_pre_turn_webhook_duration_seconds",
+    "EXHAUSTED_PRE_TURN_RETRIES"
+  ],
+  "split": "id"
+}

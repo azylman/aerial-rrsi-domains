@@ -1,0 +1,26 @@
+[
+  {
+    "row_uuid": "11223344-5566-4777-8888-99990000aaaa",
+    "discord_message_id": "1579004000000000001",
+    "status": "COMPLETED",
+    "response_text": "Sure, I checked the status for you.",
+    "error_message": "",
+    "created_at": "2026-12-06T07:29:10Z"
+  },
+  {
+    "row_uuid": "22334455-6677-4888-9999-aaaa0000bbbb",
+    "discord_message_id": "1579004000000000001",
+    "status": "COMPLETED",
+    "response_text": "Sure, I checked the status for you.",
+    "error_message": "",
+    "created_at": "2026-12-06T07:29:45Z"
+  },
+  {
+    "row_uuid": "33445566-7788-4999-aaaa-bbbb0000cccc",
+    "discord_message_id": "1579004000000000002",
+    "status": "FAILED",
+    "response_text": "Here is the follow-up summary you asked for.",
+    "error_message": "Discord API 50083: Thread is archived",
+    "created_at": "2026-12-06T07:30:12Z"
+  }
+]

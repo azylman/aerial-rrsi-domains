@@ -1,0 +1,8 @@
+[
+  {
+    "row_uuid": "33445566-7788-4999-aaaa-bbbbccccdddd",
+    "status": "PROCESSING",
+    "error_message": "crash loop: worker container exited before completion",
+    "created_at": "2026-12-06T06:14:40Z"
+  }
+]

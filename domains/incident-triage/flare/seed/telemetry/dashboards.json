@@ -1,0 +1,9 @@
+{
+  "dashboard": "voice-pipeline",
+  "panels": [
+    {
+      "title": "Voice TTFR p95",
+      "expr": "histogram_quantile(0.95, sum by (le) (rate(aerial_brain_voice_ttfr_duration_seconds_bucket[5m])))"
+    }
+  ]
+}
