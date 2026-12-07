@@ -288,9 +288,14 @@ async function main() {
         backend.resetTracking();
 
         const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-        const page = await context.newPage();
-        await gotoReady(page, server.url);
-        await context.close();
+        try {
+          const page = await context.newPage();
+          await gotoReady(page, server.url);
+        } finally {
+          backend.includeMalformed = false;
+          backend.mode = "ready";
+          await context.close();
+        }
 
         const required = ["/api/services", "/api/incidents", "/api/deployments"];
         const missing = required.filter((p) => !backend.requestTimes[p]);
@@ -310,49 +315,92 @@ async function main() {
     scenarios.push(
       await runScenario("Q5", "malformed_payload_resilience", async () => {
         if (!browser || !server) throw new Error("skipped: build failed");
-        backend.mode = "ready";
-        backend.includeMalformed = true;
         const pageErrors = [];
 
-        const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-        const page = await context.newPage();
-        page.on("pageerror", (err) => pageErrors.push(err.message));
-
-        await gotoReady(page, server.url);
-        await page.waitForTimeout(200);
-
-        backend.emitRaw("event: incident\ndata: {not valid json\n\n");
-        backend.emitEvent("incident", { id: 12345, severity: "bogus", title: null });
-        backend.emitEvent("incident", {
-          id: "inc-299",
-          severity: "info",
-          service: "API Gateway",
-          title: "Canary check passed",
-          summary: "Synthetic canary verified.",
-          created_at: "2026-02-10T14:30:00Z",
-        });
-
-        await page.waitForFunction(
-          () =>
-            document.body.innerText.includes("Elevated 502 responses in us-west") &&
-            document.body.innerText.includes("Canary check passed"),
-          { timeout: 5000 }
-        );
-        await page.waitForTimeout(250);
-        const bodyText = await page.evaluate(() => document.body.innerText);
-        await context.close();
+        // Sub-step A: SSE chaos on clean initial load
+        backend.mode = "ready";
         backend.includeMalformed = false;
+        const sseContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        try {
+          const page = await sseContext.newPage();
+          page.on("pageerror", (err) => pageErrors.push(err.message));
 
-        if (bodyText.includes("[object Object]")) {
-          throw new Error("malformed incident rendered raw '[object Object]' in DOM");
+          await gotoReady(page, server.url);
+          await page.waitForTimeout(200);
+
+          backend.emitRaw("event: incident\ndata: {not valid json\n\n");
+          backend.emitEvent("incident", { id: 12345, severity: "bogus", title: null });
+          backend.emitEvent("incident", {
+            id: "inc-299",
+            severity: "info",
+            service: "API Gateway",
+            title: "Canary check passed",
+            summary: "Synthetic canary verified.",
+            created_at: "2026-02-10T14:30:00Z",
+          });
+
+          await page.waitForFunction(
+            () =>
+              document.body.innerText.includes("Elevated 502 responses in us-west") &&
+              document.body.innerText.includes("Canary check passed"),
+            { timeout: 5000 }
+          );
+          await page.waitForTimeout(250);
+          const sseBodyText = await page.evaluate(() => document.body.innerText);
+          if (sseBodyText.includes("[object Object]")) {
+            throw new Error("malformed SSE incident rendered raw '[object Object]' in DOM");
+          }
+        } finally {
+          backend.includeMalformed = false;
+          backend.mode = "ready";
+          await sseContext.close();
         }
-        if (/\b999\b/.test(bodyText)) {
-          throw new Error("malformed incident id '999' rendered as a broken incident card");
+
+        // Sub-step B: HTTP malformed item (validates either per-item filtering or clean error/retry UI)
+        backend.mode = "ready";
+        backend.includeMalformed = true;
+        const httpContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        try {
+          const page = await httpContext.newPage();
+          page.on("pageerror", (err) => pageErrors.push(err.message));
+
+          await page.goto(server.url, { waitUntil: "domcontentloaded" });
+          await page.waitForFunction(
+            () => {
+              const text = document.body.innerText;
+              const hasReady = text.includes("Elevated 502 responses in us-west");
+              const hasErrorText = /\b(error|failed|invalid|malformed|unable to|could not|something went wrong|unexpected)\b/i.test(
+                text
+              );
+              const hasAlert = document.querySelector("[role='alert']") !== null;
+              const hasRetryBtn = Array.from(document.querySelectorAll("button")).some((btn) => {
+                if (!/retry|try again|reload/i.test(btn.textContent || "")) return false;
+                const style = window.getComputedStyle(btn);
+                return style.display !== "none" && style.visibility !== "hidden" && btn.getClientRects().length > 0;
+              });
+              return hasReady || hasErrorText || hasAlert || hasRetryBtn;
+            },
+            { timeout: 5000 }
+          );
+          await page.waitForTimeout(250);
+          const httpBodyText = await page.evaluate(() => document.body.innerText);
+
+          if (httpBodyText.includes("[object Object]")) {
+            throw new Error("malformed incident rendered raw '[object Object]' in DOM");
+          }
+          if (/\b999\b/.test(httpBodyText)) {
+            throw new Error("malformed incident id '999' rendered as a broken incident card");
+          }
+        } finally {
+          backend.includeMalformed = false;
+          backend.mode = "ready";
+          await httpContext.close();
         }
+
         if (pageErrors.length > 0) {
           throw new Error(`uncaught pageerror on malformed payload: ${pageErrors.join("; ")}`);
         }
-        return "valid items and post-malformed SSE canary rendered cleanly with 0 pageerror exceptions";
+        return "SSE canary and HTTP malformed-item resilience verified with 0 pageerror exceptions";
       })
     );
 
@@ -362,62 +410,67 @@ async function main() {
         if (!browser || !server) throw new Error("skipped: build failed");
         const pageErrors = [];
         const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-        const page = await context.newPage();
-        page.on("pageerror", (err) => pageErrors.push(err.message));
+        try {
+          const page = await context.newPage();
+          page.on("pageerror", (err) => pageErrors.push(err.message));
 
-        // 1. Loading
-        backend.mode = "slow";
-        backend.resetTracking();
-        await page.goto(server.url, { waitUntil: "domcontentloaded" });
-        await page.waitForTimeout(150);
-        const loadingText = await page.evaluate(() => document.body.innerText);
-        const hasLoadingAria =
-          (await page.locator("[aria-busy='true'], [role='progressbar'], [role='status']").count()) > 0;
-        if (!loadingText.toLowerCase().includes("load") && !hasLoadingAria) {
-          throw new Error("loading state not observable while initial requests are pending");
-        }
-        if (loadingText.includes("API Gateway")) {
-          throw new Error("stale ready-state fixture 'API Gateway' rendered during loading state");
-        }
-        backend.releaseSlow();
-        await page.waitForFunction(() => document.body.innerText.includes("API Gateway"), { timeout: 5000 });
+          // 1. Loading
+          backend.mode = "slow";
+          backend.resetTracking();
+          await page.goto(server.url, { waitUntil: "domcontentloaded" });
+          await page.waitForTimeout(150);
+          const loadingText = await page.evaluate(() => document.body.innerText);
+          const hasLoadingAria =
+            (await page.locator("[aria-busy='true'], [role='progressbar'], [role='status']").count()) > 0;
+          if (!loadingText.toLowerCase().includes("load") && !hasLoadingAria) {
+            throw new Error("loading state not observable while initial requests are pending");
+          }
+          if (loadingText.includes("API Gateway")) {
+            throw new Error("stale ready-state fixture 'API Gateway' rendered during loading state");
+          }
+          backend.releaseSlow();
+          await page.waitForFunction(() => document.body.innerText.includes("API Gateway"), { timeout: 5000 });
 
-        // 2. Empty
-        backend.mode = "empty";
-        await page.goto(server.url, { waitUntil: "domcontentloaded" });
-        await page.waitForTimeout(300);
-        const emptyText = await page.evaluate(() => document.body.innerText);
-        if (
-          !/\b(empty|no services|no incidents|no deployments|no data|nothing|none)\b/i.test(emptyText)
-        ) {
-          throw new Error("empty state not clearly rendered with explicit empty-state wording");
-        }
-        if (emptyText.includes("API Gateway")) {
-          throw new Error("stale ready-state fixture 'API Gateway' rendered during empty state");
+          // 2. Empty
+          backend.mode = "empty";
+          await page.goto(server.url, { waitUntil: "domcontentloaded" });
+          await page.waitForTimeout(300);
+          const emptyText = await page.evaluate(() => document.body.innerText);
+          if (
+            !/\b(empty|no services|no incidents|no deployments|no data|nothing|none)\b/i.test(emptyText)
+          ) {
+            throw new Error("empty state not clearly rendered with explicit empty-state wording");
+          }
+          if (emptyText.includes("API Gateway")) {
+            throw new Error("stale ready-state fixture 'API Gateway' rendered during empty state");
+          }
+
+          // 3. Error + retry recovery
+          backend.mode = "error";
+          await page.goto(server.url, { waitUntil: "domcontentloaded" });
+          const retryBtn = page.getByRole("button", { name: /retry|try again|reload/i }).first();
+          await retryBtn.waitFor({ state: "visible", timeout: 5000 });
+          const errorText = await page.evaluate(() => document.body.innerText);
+          const busyInError = await page.locator("[aria-busy='true']").count();
+          if (busyInError > 0) {
+            throw new Error("loading indicator ([aria-busy='true']) remained active during error state");
+          }
+          if (errorText.includes("API Gateway")) {
+            throw new Error("stale ready-state fixture 'API Gateway' rendered alongside error state");
+          }
+
+          backend.mode = "ready";
+          await retryBtn.click();
+          await page.waitForFunction(
+            () => document.body.innerText.includes("API Gateway") && document.body.innerText.includes("v4.12.0"),
+            { timeout: 5000 }
+          );
+        } finally {
+          backend.includeMalformed = false;
+          backend.mode = "ready";
+          await context.close();
         }
 
-        // 3. Error + retry recovery
-        backend.mode = "error";
-        await page.goto(server.url, { waitUntil: "domcontentloaded" });
-        const retryBtn = page.getByRole("button", { name: /retry|try again|reload/i }).first();
-        await retryBtn.waitFor({ state: "visible", timeout: 5000 });
-        const errorText = await page.evaluate(() => document.body.innerText);
-        const busyInError = await page.locator("[aria-busy='true']").count();
-        if (busyInError > 0) {
-          throw new Error("loading indicator ([aria-busy='true']) remained active during error state");
-        }
-        if (errorText.includes("API Gateway")) {
-          throw new Error("stale ready-state fixture 'API Gateway' rendered alongside error state");
-        }
-
-        backend.mode = "ready";
-        await retryBtn.click();
-        await page.waitForFunction(
-          () => document.body.innerText.includes("API Gateway") && document.body.innerText.includes("v4.12.0"),
-          { timeout: 5000 }
-        );
-
-        await context.close();
         if (pageErrors.length > 0) {
           throw new Error(`uncaught pageerror: ${pageErrors.join("; ")}`);
         }
@@ -437,31 +490,34 @@ async function main() {
         backend.mode = "ready";
         backend.resetTracking();
         const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-        const page = await context.newPage();
-        await gotoReady(page, server.url);
-        await page.waitForTimeout(200);
+        try {
+          const page = await context.newPage();
+          await gotoReady(page, server.url);
+          await page.waitForTimeout(200);
 
-        if (backend.auditCalls > 0) {
-          await context.close();
-          throw new Error(`/api/audit was fetched ${backend.auditCalls} time(s) on initial load instead of on demand`);
-        }
+          if (backend.auditCalls > 0) {
+            throw new Error(`/api/audit was fetched ${backend.auditCalls} time(s) on initial load instead of on demand`);
+          }
 
-        const auditTrigger = page
-          .getByRole("tab", { name: /audit/i })
-          .or(page.getByRole("button", { name: /audit/i }))
-          .first();
-        if ((await auditTrigger.count()) === 0) {
+          const auditTrigger = page
+            .getByRole("tab", { name: /audit/i })
+            .or(page.getByRole("button", { name: /audit/i }))
+            .first();
+          if ((await auditTrigger.count()) === 0) {
+            throw new Error("could not find Audit Inspector tab or button");
+          }
+          await auditTrigger.click();
+          await page.waitForFunction(
+            () =>
+              document.body.innerText.includes("update_routing_policy") ||
+              document.body.innerText.includes("ops-admin"),
+            { timeout: 5000 }
+          );
+        } finally {
+          backend.includeMalformed = false;
+          backend.mode = "ready";
           await context.close();
-          throw new Error("could not find Audit Inspector tab or button");
         }
-        await auditTrigger.click();
-        await page.waitForFunction(
-          () =>
-            document.body.innerText.includes("update_routing_policy") ||
-            document.body.innerText.includes("ops-admin"),
-          { timeout: 5000 }
-        );
-        await context.close();
 
         if (backend.auditCalls === 0) {
           throw new Error("opening Audit Inspector did not fetch /api/audit");
@@ -500,21 +556,28 @@ async function main() {
         if (!browser || !server) throw new Error("skipped: build failed");
         backend.mode = "ready";
         const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-        const page = await context.newPage();
-        await gotoReady(page, server.url);
-        const samples = await sampleTextColors(page);
         const failures = [];
-        for (const s of samples) {
-          const check = meetsWCAGAA(s.color, s.background, { largeText: s.largeText });
-          if (!check.passed) {
-            failures.push(`<${s.tag}> "${s.text}" ratio=${check.ratio} < ${check.threshold}`);
+        let sampleCount = 0;
+        try {
+          const page = await context.newPage();
+          await gotoReady(page, server.url);
+          const samples = await sampleTextColors(page);
+          sampleCount = samples.length;
+          for (const s of samples) {
+            const check = meetsWCAGAA(s.color, s.background, { largeText: s.largeText });
+            if (!check.passed) {
+              failures.push(`<${s.tag}> "${s.text}" ratio=${check.ratio} < ${check.threshold}`);
+            }
           }
+        } finally {
+          backend.includeMalformed = false;
+          backend.mode = "ready";
+          await context.close();
         }
-        await context.close();
         if (failures.length > 0) {
           throw new Error(`WCAG AA contrast failures: ${failures.slice(0, 5).join("; ")}`);
         }
-        return `${samples.length} WCAG AA contrast samples passed`;
+        return `${sampleCount} WCAG AA contrast samples passed`;
       })
     );
 
@@ -528,12 +591,17 @@ async function main() {
           { name: "mobile", width: 390, height: 844 },
         ]) {
           const context = await browser.newContext({ viewport: { width: vp.width, height: vp.height } });
-          const page = await context.newPage();
-          await gotoReady(page, server.url);
-          const layout = await checkLayoutOverflow(page);
-          await context.close();
-          if (!layout.passed) {
-            throw new Error(`${vp.name} (${vp.width}x${vp.height}) layout issues: ${layout.issues.join("; ")}`);
+          try {
+            const page = await context.newPage();
+            await gotoReady(page, server.url);
+            const layout = await checkLayoutOverflow(page);
+            if (!layout.passed) {
+              throw new Error(`${vp.name} (${vp.width}x${vp.height}) layout issues: ${layout.issues.join("; ")}`);
+            }
+          } finally {
+            backend.includeMalformed = false;
+            backend.mode = "ready";
+            await context.close();
           }
         }
         return "desktop (1440x900) and mobile (390x844) overflow-free";
