@@ -4,7 +4,7 @@ Leadership has requested a concise visual briefing pack for the Q4 Platform Reli
 
 ## Deliverable
 
-Create a cohesive set of static visual figures saved under `charts/` (each with its declarative source specification and a high-resolution rendered `.png` image). Choose the visual representation that best communicates each part of the story; every figure should be self-contained, clearly titled, and visually consistent across the pack.
+Create a cohesive set of static visual figures saved under `charts/` (each with its declarative source specification and a high-resolution rendered `.png` image). Choose the visual representation that best communicates each part of the story; every figure should be self-contained, clearly titled, and visually consistent across the pack. All figures are intended for dark-mode dashboard and chat display; use a cohesive dark canvas theme with high-contrast light typography and colorblind-safe accents (never white or default unstyled backgrounds).
 
 ## Questions the Briefing Pack Must Answer
 

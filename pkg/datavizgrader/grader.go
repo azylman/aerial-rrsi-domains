@@ -454,6 +454,7 @@ func ValidatePNG(path string) (PNGInfo, error) {
 	colors := make(map[uint32]int)
 	total := 0
 	maxFreq := 0
+	var dominantColor uint32
 	for y := b.Min.Y; y < b.Max.Y; y += stepY {
 		for x := b.Min.X; x < b.Max.X; x += stepX {
 			r, g, bl, a := img.At(x, y).RGBA()
@@ -461,6 +462,7 @@ func ValidatePNG(path string) (PNGInfo, error) {
 			colors[key]++
 			if colors[key] > maxFreq {
 				maxFreq = colors[key]
+				dominantColor = key
 			}
 			total++
 		}
@@ -468,6 +470,13 @@ func ValidatePNG(path string) (PNGInfo, error) {
 	nonDominantRatio := float64(total-maxFreq) / float64(max(1, total))
 	if len(colors) < 3 || nonDominantRatio < 0.005 {
 		return PNGInfo{}, oops.In(errDomain).Errorf("png %s appears blank or single-color (distinct=%d, non_dominant=%.4f)", filepath.Base(path), len(colors), nonDominantRatio)
+	}
+	domR := float64((dominantColor >> 24) & 0xff)
+	domG := float64((dominantColor >> 16) & 0xff)
+	domB := float64((dominantColor >> 8) & 0xff)
+	domLuma := 0.2126*domR + 0.7152*domG + 0.0722*domB
+	if domLuma > 64.0 {
+		return PNGInfo{}, oops.In(errDomain).Errorf("png %s has light/white canvas (dominant RGB #%02x%02x%02x, luma %.1f > 64); expected dark-mode canvas", filepath.Base(path), int(domR), int(domG), int(domB), domLuma)
 	}
 
 	return PNGInfo{
@@ -575,11 +584,22 @@ func hasTitle(root map[string]any) bool {
 	return false
 }
 
+func isLightOrDefaultBackground(bg string) bool {
+	b := strings.ToLower(strings.TrimSpace(bg))
+	return b == "" || b == "white" || b == "#fff" || b == "#ffffff" || b == "transparent"
+}
+
 func hasCustomStyling(root map[string]any) bool {
-	if bg, ok := root["background"].(string); ok && strings.TrimSpace(bg) != "" {
+	if bg, ok := root["background"].(string); ok {
+		if isLightOrDefaultBackground(bg) {
+			return false
+		}
 		return true
 	}
 	if cfg, ok := root["config"].(map[string]any); ok && len(cfg) > 0 {
+		if bg, ok := cfg["background"].(string); ok && isLightOrDefaultBackground(bg) {
+			return false
+		}
 		for _, k := range []string{"background", "view", "axis", "range", "title", "legend", "style"} {
 			if _, exists := cfg[k]; exists {
 				return true

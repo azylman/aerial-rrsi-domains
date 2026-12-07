@@ -77,6 +77,26 @@ func TestValidatePNG(t *testing.T) {
 	_, err = datavizgrader.ValidatePNG(blank)
 	assert.ErrorContains(t, err, "blank or single-color")
 
+	light := filepath.Join(dir, "light.png")
+	lightImg := image.NewRGBA(image.Rect(0, 0, 1200, 600))
+	for y := range 600 {
+		for x := range 1200 {
+			c := color.RGBA{R: 255, G: 255, B: 255, A: 255}
+			if x > 300 && x < 600 && y > 150 && y < 300 {
+				c = color.RGBA{R: 30, G: 30, B: 46, A: 255}
+			} else if x >= 600 && x < 900 && y > 200 && y < 400 {
+				c = color.RGBA{R: 76, G: 120, B: 168, A: 255}
+			}
+			lightImg.SetRGBA(x, y, c)
+		}
+	}
+	lf, err := os.Create(light)
+	require.NoError(t, err)
+	require.NoError(t, png.Encode(lf, lightImg))
+	require.NoError(t, lf.Close())
+	_, err = datavizgrader.ValidatePNG(light)
+	assert.ErrorContains(t, err, "light/white canvas")
+
 	corrupt := filepath.Join(dir, "corrupt.png")
 	writeFile(t, corrupt, "not-a-png")
 	_, err = datavizgrader.ValidatePNG(corrupt)
