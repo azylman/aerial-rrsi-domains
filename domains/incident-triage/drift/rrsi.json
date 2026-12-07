@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "skill": "incident-triage",
+  "spec": "requirements.md",
+  "prompt_file": "prompt.md",
+  "seed_dir": "seed",
+  "verifier": "drift-grader",
+  "critic_denylist": [
+    "drift",
+    "drift-grader",
+    "synapse-1z2y3x4w5-ab6c7",
+    "eri-8a9b0c1d2-kk3m4",
+    "22334455-6677-4888-9999-aaaabbbbcccc",
+    "33445566-7788-4999-aaaa-bbbbccccdddd",
+    "aerial_discord_gateway_errors_total",
+    "aerial_turn_premature_exit_total",
+    "160004"
+  ],
+  "split": "id"
+}

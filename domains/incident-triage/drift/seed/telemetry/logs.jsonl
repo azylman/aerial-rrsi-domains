@@ -1,0 +1,3 @@
+{"_time":"2026-12-06T07:10:12.118Z","level":"warn","service":"synapse","kubernetes.pod_name":"synapse-1z2y3x4w5-ab6c7","msg":"discord thread creation conflict; falling back to root channel","code":160004,"channel":"aerial-dev"}
+{"_time":"2026-12-06T07:10:12.405Z","level":"info","service":"synapse","kubernetes.pod_name":"synapse-1z2y3x4w5-ab6c7","msg":"delivered reply to root channel after 160004 fallback","channel":"aerial-dev","thread_id":""}
+{"_time":"2026-12-06T07:12:14.882Z","level":"error","service":"eri","kubernetes.pod_name":"eri-8a9b0c1d2-kk3m4","msg":"turn exited while background command was still running","reason":"pending_background_task","channel":"aerial-dev"}

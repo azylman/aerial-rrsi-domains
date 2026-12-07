@@ -1,0 +1,8 @@
+[
+  {"name": "synapse-1z2y3x4w5-ab6c7", "namespace": "default", "phase": "Running", "ready": true, "restarts": 0},
+  {"name": "eri-8a9b0c1d2-kk3m4", "namespace": "default", "phase": "Running", "ready": true, "restarts": 0},
+  {"name": "victoriametrics-0", "namespace": "default", "phase": "Running", "ready": true, "restarts": 0},
+  {"name": "victorialogs-0", "namespace": "default", "phase": "Running", "ready": true, "restarts": 0},
+  {"name": "victoriatraces-0", "namespace": "default", "phase": "Running", "ready": true, "restarts": 0},
+  {"name": "postgres-19-1", "namespace": "default", "phase": "Running", "ready": true, "restarts": 0}
+]

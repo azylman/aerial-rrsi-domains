@@ -1,0 +1,16 @@
+{
+  "timestamp_utc": "2026-12-06T07:12:14Z",
+  "epoch_seconds": 1796541134,
+  "series": [
+    {
+      "metric": "aerial_discord_gateway_errors_total",
+      "labels": {"service": "synapse", "code": "160004"},
+      "samples": [[1796540940, 2], [1796541000, 2], [1796541060, 7], [1796541120, 7]]
+    },
+    {
+      "metric": "aerial_turn_premature_exit_total",
+      "labels": {"service": "eri", "reason": "pending_background_task"},
+      "samples": [[1796541000, 0], [1796541060, 0], [1796541120, 1], [1796541180, 1]]
+    }
+  ]
+}
