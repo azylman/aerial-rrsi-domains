@@ -1,0 +1,7 @@
+step,amount_k_usd,kind
+Starting ARR,12400,total
+New Business,2850,increase
+Expansion,1620,increase
+Contraction,-680,decrease
+Churn,-1140,decrease
+Ending ARR,15050,total

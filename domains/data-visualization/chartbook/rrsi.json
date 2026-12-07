@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "skill": "data-visualization",
+  "spec": "requirements.md",
+  "prompt_file": "prompt.md",
+  "seed_dir": "seed",
+  "verifier": "chartbook-grader",
+  "critic_denylist": [
+    "chartbook",
+    "chartbook-grader",
+    "fieldbook",
+    "fieldbook-grader",
+    "01-latency-trend",
+    "02-service-build-times",
+    "03-monthly-cloud-spend",
+    "04-pr-size-vs-review",
+    "05-region-response-dist",
+    "06-incident-schedule",
+    "07-quarterly-arr-bridge",
+    "08-cluster-node-cpu",
+    "09-storage-hierarchy",
+    "10-order-pipeline-arch"
+  ],
+  "split": "id"
+}

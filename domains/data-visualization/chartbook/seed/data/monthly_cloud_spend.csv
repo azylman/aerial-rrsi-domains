@@ -1,0 +1,61 @@
+month,cost_center,spend_usd
+2026-01-01,Compute,43878.86
+2026-01-01,Storage,14745.55
+2026-01-01,Networking,9182.96
+2026-01-01,Managed Databases,22957.88
+2026-01-01,Observability,9910.46
+2026-02-01,Compute,43966.15
+2026-02-01,Storage,17274.07
+2026-02-01,Networking,11532.9
+2026-02-01,Managed Databases,22633.73
+2026-02-01,Observability,9530.43
+2026-03-01,Compute,46831.76
+2026-03-01,Storage,15419.27
+2026-03-01,Networking,9577.29
+2026-03-01,Managed Databases,25370.7
+2026-03-01,Observability,8570.14
+2026-04-01,Compute,47899.24
+2026-04-01,Storage,17344.08
+2026-04-01,Networking,12223.95
+2026-04-01,Managed Databases,26587.33
+2026-04-01,Observability,8641.91
+2026-05-01,Compute,48156.47
+2026-05-01,Storage,17596.27
+2026-05-01,Networking,12742.05
+2026-05-01,Managed Databases,27005.39
+2026-05-01,Observability,9290.75
+2026-06-01,Compute,51709.77
+2026-06-01,Storage,19141.52
+2026-06-01,Networking,12645.08
+2026-06-01,Managed Databases,27405.61
+2026-06-01,Observability,10182.01
+2026-07-01,Compute,51659.69
+2026-07-01,Storage,18128.1
+2026-07-01,Networking,10802.95
+2026-07-01,Managed Databases,28397.21
+2026-07-01,Observability,9191.87
+2026-08-01,Compute,53500.81
+2026-08-01,Storage,18150.43
+2026-08-01,Networking,12390.37
+2026-08-01,Managed Databases,29718.16
+2026-08-01,Observability,10889.38
+2026-09-01,Compute,54200.64
+2026-09-01,Storage,20048.49
+2026-09-01,Networking,13846.53
+2026-09-01,Managed Databases,27935.56
+2026-09-01,Observability,9786.88
+2026-10-01,Compute,58085.46
+2026-10-01,Storage,20261.33
+2026-10-01,Networking,14449.79
+2026-10-01,Managed Databases,30209.03
+2026-10-01,Observability,11606.76
+2026-11-01,Compute,57089.22
+2026-11-01,Storage,19820.95
+2026-11-01,Networking,13929.62
+2026-11-01,Managed Databases,30965.68
+2026-11-01,Observability,11106.11
+2026-12-01,Compute,59222.3
+2026-12-01,Storage,22109.18
+2026-12-01,Networking,13232.55
+2026-12-01,Managed Databases,30836.84
+2026-12-01,Observability,10836.63

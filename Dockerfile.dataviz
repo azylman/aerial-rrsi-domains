@@ -1,0 +1,57 @@
+# syntax=docker/dockerfile:1
+
+FROM golang:1.27 AS builder
+
+ARG DOMAIN_DIR
+ARG VERIFIER_PKG
+
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+
+COPY pkg/ ./pkg/
+COPY domains/ ./domains/
+
+RUN --mount=type=cache,target=/go/pkg/mod \
+    test -n "${DOMAIN_DIR}" && test -n "${VERIFIER_PKG}" && \
+    mkdir -p /out/spec && \
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/verify "./${DOMAIN_DIR}/${VERIFIER_PKG}" && \
+    cp "${DOMAIN_DIR}/rrsi.json" "${DOMAIN_DIR}/requirements.md" /out/spec/ && \
+    if [ -f "${DOMAIN_DIR}/prompt.md" ]; then cp "${DOMAIN_DIR}/prompt.md" /out/spec/; fi && \
+    if [ -d "${DOMAIN_DIR}/seed" ]; then cp -a "${DOMAIN_DIR}/seed" /out/spec/seed; fi
+
+FROM debian:bookworm-slim AS runtime
+
+ARG VL_CONVERT_VERSION=1.9.0
+ARG D2_VERSION=0.10.1
+
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update && \
+    apt-get install -y --no-install-recommends \
+      ca-certificates \
+      curl \
+      unzip \
+      fonts-liberation \
+      fonts-freefont-ttf \
+      fonts-noto-color-emoji && \
+    curl -fsSL "https://github.com/vega/vl-convert/releases/download/v${VL_CONVERT_VERSION}/vl-convert_linux-64.zip" -o /tmp/vl-convert.zip && \
+    unzip -q /tmp/vl-convert.zip -d /usr/local/bin && \
+    chmod 0755 /usr/local/bin/vl-convert && \
+    rm -f /tmp/vl-convert.zip && \
+    curl -fsSL "https://github.com/terrastruct/d2/releases/download/v${D2_VERSION}/d2-v${D2_VERSION}-linux-amd64.tar.gz" -o /tmp/d2.tar.gz && \
+    tar -xzf /tmp/d2.tar.gz -C /tmp && \
+    mv "/tmp/d2-v${D2_VERSION}/bin/d2" /usr/local/bin/d2 && \
+    chmod 0755 /usr/local/bin/d2 && \
+    rm -rf /tmp/d2.tar.gz "/tmp/d2-v${D2_VERSION}" && \
+    if ! getent group 1000 >/dev/null; then groupadd --gid 1000 rrsi; fi && \
+    if ! getent passwd 1000 >/dev/null; then useradd --uid 1000 --gid 1000 --create-home --shell /bin/sh rrsi; fi && \
+    mkdir -p /workspace /domain && chown 1000:1000 /workspace /domain
+
+COPY --link --from=builder --chown=1000:1000 /out/spec/ /domain/spec/
+COPY --link --from=builder --chown=1000:1000 --chmod=0755 /out/verify /domain/verify
+
+ENV HOME=/tmp
+
+USER 1000:1000
+WORKDIR /workspace

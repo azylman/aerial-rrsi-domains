@@ -1,0 +1,13 @@
+service_name,median_ci_seconds
+fulfillment-shipping-label-orchestrator,295
+notification-multichannel-dispatcher,164
+search-catalog-embedding-indexer,274
+billing-invoice-pdf-renderer,118
+merchant-onboarding-kyc-verifier,143
+realtime-inventory-allocation-engine,329
+analytics-warehouse-stream-ingestor,241
+checkout-tax-compliance-calculator,198
+feature-flag-targeting-evaluator,86
+customer-identity-federation-gateway,368
+payments-settlement-reconciler,412
+edge-session-token-introspector,54
