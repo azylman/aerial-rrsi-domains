@@ -36,7 +36,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
       fonts-freefont-ttf \
       fonts-noto-color-emoji && \
     curl -fsSL "https://github.com/vega/vl-convert/releases/download/v${VL_CONVERT_VERSION}/vl-convert_linux-64.zip" -o /tmp/vl-convert.zip && \
-    unzip -q /tmp/vl-convert.zip -d /usr/local/bin && \
+    unzip -q -j /tmp/vl-convert.zip bin/vl-convert -d /usr/local/bin && \
     chmod 0755 /usr/local/bin/vl-convert && \
     rm -f /tmp/vl-convert.zip && \
     curl -fsSL "https://github.com/terrastruct/d2/releases/download/v${D2_VERSION}/d2-v${D2_VERSION}-linux-amd64.tar.gz" -o /tmp/d2.tar.gz && \
