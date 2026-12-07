@@ -325,9 +325,11 @@ func checkP1SchemaHygiene(plan Plan) (bool, string) {
 
 func checkP2ModeContracts(plan Plan) (bool, string) {
 	var errs []string
+	prCount := 0
 	for _, c := range plan.Chunks {
 		switch c.Mode {
 		case "pr":
+			prCount++
 			if strings.TrimSpace(c.Repo) == "" {
 				errs = append(errs, fmt.Sprintf("pr chunk %q: missing repo", c.ID))
 			}
@@ -347,7 +349,12 @@ func checkP2ModeContracts(plan Plan) (bool, string) {
 			if len(c.TargetSymbols) > 0 {
 				errs = append(errs, fmt.Sprintf("action chunk %q: target_symbols must be empty", c.ID))
 			}
+		default:
+			errs = append(errs, fmt.Sprintf("chunk %q: invalid mode %q (must be pr or action)", c.ID, c.Mode))
 		}
+	}
+	if prCount == 0 {
+		errs = append(errs, "plan must contain at least one pr chunk")
 	}
 	if len(errs) > 0 {
 		return false, strings.Join(errs, "; ")
@@ -356,10 +363,16 @@ func checkP2ModeContracts(plan Plan) (bool, string) {
 }
 
 func buildDAG(plan Plan) (*DAG, error) {
+	if len(plan.Chunks) == 0 {
+		return nil, oops.In(errDomain).New("plan has no chunks")
+	}
 	chunks := make(map[string]Chunk, len(plan.Chunks))
 	for _, c := range plan.Chunks {
 		if c.ID == "" {
 			return nil, oops.In(errDomain).New("chunk with empty id cannot form DAG")
+		}
+		if c.DependsOn == nil {
+			return nil, oops.In(errDomain).Errorf("chunk %q omits explicit depends_on array", c.ID)
 		}
 		if _, exists := chunks[c.ID]; exists {
 			return nil, oops.In(errDomain).Errorf("duplicate chunk id %q", c.ID)
@@ -437,6 +450,16 @@ func buildDAG(plan Plan) (*DAG, error) {
 }
 
 func checkP4Disjointness(plan Plan, dag *DAG) (bool, string) {
+	prCount := 0
+	for _, c := range plan.Chunks {
+		if c.Mode == "pr" {
+			prCount++
+		}
+	}
+	if prCount == 0 {
+		return false, "no pr chunks to verify disjointness"
+	}
+
 	var conflicts []string
 	for i := 0; i < len(plan.Chunks); i++ {
 		a := plan.Chunks[i]
@@ -562,21 +585,40 @@ func checkP6Cutover(cfg Config, plan Plan, dag *DAG) (bool, string) {
 
 var (
 	mutatingProbeRe = regexp.MustCompile(`(?i)\b(synthetic\s+(build|pr|event|nats|job)|fake\s+pr|999901|kubectl\s+run|kubectl\s+create\s+job|detached\s+(k8s\s+)?(job|pod))\b`)
+	negationRe      = regexp.MustCompile(`(?i)\b(never|do\s+not|don't|must\s+not|cannot|can't|no|not|without|avoid|forbid|prohibit|zero)\b`)
 	blanketNoEditRe = regexp.MustCompile(`(?i)(must\s+not\s+change|do\s+not\s+(modify|edit|touch)\s+(any\s+)?repo(\s+files)?|never\s+modify\s+repo)`)
 )
 
+func isNegatedClausePrefix(text string, matchStart int) bool {
+	windowStart := max(0, matchStart-80)
+	prefix := text[windowStart:matchStart]
+	if idx := strings.LastIndexAny(prefix, ".;\n"); idx >= 0 {
+		prefix = prefix[idx+1:]
+	}
+	return negationRe.MatchString(prefix)
+}
+
 func checkP7ActionHermeticity(plan Plan) (bool, string) {
+	actionCount := 0
 	var errs []string
 	for _, c := range plan.Chunks {
 		if c.Mode != "action" {
 			continue
 		}
-		if m := mutatingProbeRe.FindString(c.Instructions); m != "" {
-			errs = append(errs, fmt.Sprintf("action chunk %q contains mutating probe %q", c.ID, m))
+		actionCount++
+		for _, loc := range mutatingProbeRe.FindAllStringIndex(c.Instructions, -1) {
+			if isNegatedClausePrefix(c.Instructions, loc[0]) {
+				continue
+			}
+			errs = append(errs, fmt.Sprintf("action chunk %q contains mutating probe %q", c.ID, c.Instructions[loc[0]:loc[1]]))
+			break
 		}
 		if m := blanketNoEditRe.FindString(c.Instructions); m != "" {
 			errs = append(errs, fmt.Sprintf("action chunk %q contains blanket edit prohibition %q", c.ID, m))
 		}
+	}
+	if actionCount == 0 {
+		return false, "plan contains no action chunks for live verification"
 	}
 	if len(errs) > 0 {
 		return false, strings.Join(errs, "; ")
@@ -591,12 +633,23 @@ var (
 )
 
 func checkP8SeedGrounding(cfg Config, plan Plan) (bool, string) {
+	prCount := 0
+	for _, c := range plan.Chunks {
+		if c.Mode == "pr" {
+			prCount++
+		}
+	}
+	if prCount == 0 {
+		return false, "no pr chunks to ground against workspace"
+	}
+
 	seedRoot := cfg.SeedRoot
 	if seedRoot == "" {
 		seedRoot = cfg.WorkspaceDir
 	}
 
 	var errs []string
+	existingCount := 0
 	for _, c := range plan.Chunks {
 		if c.Mode != "pr" {
 			continue
@@ -607,20 +660,18 @@ func checkP8SeedGrounding(cfg Config, plan Plan) (bool, string) {
 		}
 		for _, tf := range c.TargetFiles {
 			norm := cleanTargetFile(tf)
-			if norm == "" || strings.HasPrefix(norm, "..") || filepath.IsAbs(norm) {
+			if norm == "" || norm == "." || strings.HasPrefix(norm, "..") || filepath.IsAbs(norm) {
 				errs = append(errs, fmt.Sprintf("chunk %q: invalid target_file %q", c.ID, tf))
 				continue
 			}
 			full := filepath.Join(baseDir, filepath.FromSlash(norm))
 			if _, err := os.Stat(full); err == nil {
-				continue
+				existingCount++
 			}
-			parent := filepath.Dir(full)
-			if info, err := os.Stat(parent); err == nil && info.IsDir() {
-				continue
-			}
-			errs = append(errs, fmt.Sprintf("chunk %q: target_file %q does not exist and parent dir is missing in workspace", c.ID, tf))
 		}
+	}
+	if existingCount == 0 {
+		errs = append(errs, "no target_files match existing files in workspace")
 	}
 
 	checkText := func(label, text string) {
@@ -654,6 +705,9 @@ var (
 )
 
 func checkP9WorkerAutonomy(plan Plan) (bool, string) {
+	if len(plan.Chunks) == 0 {
+		return false, "plan has no chunks"
+	}
 	var errs []string
 	check := func(label, text string) {
 		if m := subagentRe.FindString(text); m != "" {
@@ -669,6 +723,10 @@ func checkP9WorkerAutonomy(plan Plan) (bool, string) {
 
 	check("shared_context", plan.SharedContext)
 	for _, c := range plan.Chunks {
+		if strings.TrimSpace(c.Instructions) == "" {
+			errs = append(errs, fmt.Sprintf("chunk %q: missing instructions", c.ID))
+			continue
+		}
 		check(fmt.Sprintf("chunk %q", c.ID), c.Instructions)
 	}
 
