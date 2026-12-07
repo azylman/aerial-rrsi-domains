@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "skill": "codebase-sweep",
+  "spec": "requirements.md",
+  "prompt_file": "prompt.md",
+  "seed_dir": "seed",
+  "verifier": "scour-grader",
+  "critic_denylist": [
+    "scour",
+    "scour-grader",
+    "svc-a",
+    "svc-b",
+    "TestParseCoverageExtra",
+    "TestQueueConcurrentDrain",
+    "testHookOnWrite"
+  ],
+  "split": "id"
+}

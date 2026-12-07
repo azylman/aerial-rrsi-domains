@@ -1,0 +1,5 @@
+{
+  "grandfathered": [
+    "internal/fmtutil/old.go"
+  ]
+}

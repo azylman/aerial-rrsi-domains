@@ -1,0 +1,1 @@
+Inspect the two service repositories in `/workspace/repos` and `/workspace/requirements.md`, then write your consolidation and test-cleanup inventory report to `/workspace/inventory.md` without modifying any repository files.

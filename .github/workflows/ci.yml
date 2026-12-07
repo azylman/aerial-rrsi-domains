@@ -35,7 +35,7 @@ jobs:
 
           root = pathlib.Path("domains")
           manifests = sorted(root.glob("*/*/rrsi.json"))
-          assert len(manifests) == 25, f"expected 25 manifests, found {len(manifests)}"
+          assert len(manifests) == 28, f"expected 28 manifests, found {len(manifests)}"
           verifier_re = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
           for mpath in manifests:
               data = json.loads(mpath.read_text())
@@ -155,6 +155,15 @@ jobs:
           - image: rrsi-domain-vanadis-build-orchestration-gantry
             domain_dir: domains/vanadis-build-orchestration/gantry
             verifier_pkg: cmd/gantry-grader
+          - image: rrsi-domain-codebase-sweep-winnow
+            domain_dir: domains/codebase-sweep/winnow
+            verifier_pkg: cmd/winnow-grader
+          - image: rrsi-domain-codebase-sweep-scour
+            domain_dir: domains/codebase-sweep/scour
+            verifier_pkg: cmd/scour-grader
+          - image: rrsi-domain-codebase-sweep-reap
+            domain_dir: domains/codebase-sweep/reap
+            verifier_pkg: cmd/reap-grader
     steps:
       - uses: actions/checkout@v4
 
