@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -209,50 +210,165 @@ func checkNoBrowserArtifacts(workspaceDir string) error {
 	return nil
 }
 
+type discoveredSpec struct {
+	dir      string
+	base     string
+	path     string
+	specType string
+	inOutDir bool
+}
+
+type discoveredPNG struct {
+	dir      string
+	base     string
+	path     string
+	inOutDir bool
+}
+
+func isWithinDir(path, dir string) bool {
+	cleanPath := filepath.Clean(path)
+	cleanDir := filepath.Clean(dir)
+	return cleanPath == cleanDir || strings.HasPrefix(cleanPath, cleanDir+string(filepath.Separator))
+}
+
 func discoverArtifacts(workspaceDir, outDir string) []ArtifactPair {
-	searchDirs := []string{
-		filepath.Join(workspaceDir, outDir),
-		workspaceDir,
+	cleanWS := filepath.Clean(workspaceDir)
+	outDirPath := filepath.Clean(filepath.Join(cleanWS, outDir))
+
+	var specs []discoveredSpec
+	var pngs []discoveredPNG
+
+	_ = filepath.WalkDir(cleanWS, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		name := d.Name()
+		if d.IsDir() {
+			if path != cleanWS && (name == ".git" || name == "node_modules" || name == "data") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		dir := filepath.Dir(path)
+		inOut := outDir != "" && isWithinDir(dir, outDirPath)
+		if base, specType := splitSpecName(name); specType != "" {
+			specs = append(specs, discoveredSpec{
+				dir:      dir,
+				base:     base,
+				path:     path,
+				specType: specType,
+				inOutDir: inOut,
+			})
+			return nil
+		}
+		if strings.HasSuffix(strings.ToLower(name), ".png") {
+			base := strings.TrimSuffix(name, filepath.Ext(name))
+			pngs = append(pngs, discoveredPNG{
+				dir:      dir,
+				base:     base,
+				path:     path,
+				inOutDir: inOut,
+			})
+		}
+		return nil
+	})
+
+	sort.SliceStable(specs, func(i, j int) bool {
+		if specs[i].inOutDir != specs[j].inOutDir {
+			return specs[i].inOutDir
+		}
+		return specs[i].path < specs[j].path
+	})
+	sort.SliceStable(pngs, func(i, j int) bool {
+		if pngs[i].inOutDir != pngs[j].inOutDir {
+			return pngs[i].inOutDir
+		}
+		return pngs[i].path < pngs[j].path
+	})
+
+	usedSpec := make([]bool, len(specs))
+	usedPNG := make([]bool, len(pngs))
+
+	type dirBaseKey struct {
+		dir  string
+		base string
 	}
-	seen := make(map[string]ArtifactPair)
-	for _, dir := range searchDirs {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
+	pngByDirBase := make(map[dirBaseKey]int, len(pngs))
+	for i, p := range pngs {
+		k := dirBaseKey{dir: p.dir, base: p.base}
+		if _, exists := pngByDirBase[k]; !exists {
+			pngByDirBase[k] = i
+		}
+	}
+
+	var pairs []ArtifactPair
+	seenBase := make(map[string]bool)
+
+	// Pass 1: exact directory + stem match (outDir entries come first).
+	for i, s := range specs {
+		if idx, ok := pngByDirBase[dirBaseKey{dir: s.dir, base: s.base}]; ok && !usedPNG[idx] {
+			usedSpec[i] = true
+			usedPNG[idx] = true
+			if !seenBase[s.base] {
+				seenBase[s.base] = true
+				pairs = append(pairs, ArtifactPair{
+					BaseName: s.base,
+					SpecPath: s.path,
+					SpecType: s.specType,
+					PNGPath:  pngs[idx].path,
+				})
+			}
+		}
+	}
+
+	// Pass 2: stem-only fallback for specs and PNGs in sibling subdirectories.
+	for i, s := range specs {
+		if usedSpec[i] {
 			continue
 		}
-		for _, entry := range entries {
-			if entry.IsDir() {
+		for j, p := range pngs {
+			if usedPNG[j] || p.base != s.base {
 				continue
 			}
-			name := entry.Name()
-			full := filepath.Join(dir, name)
-			base, specType := splitSpecName(name)
-			if specType != "" {
-				p := seen[base]
-				p.BaseName = base
-				if p.SpecPath == "" {
-					p.SpecPath = full
-					p.SpecType = specType
-				}
-				seen[base] = p
-				continue
+			usedSpec[i] = true
+			usedPNG[j] = true
+			if !seenBase[s.base] {
+				seenBase[s.base] = true
+				pairs = append(pairs, ArtifactPair{
+					BaseName: s.base,
+					SpecPath: s.path,
+					SpecType: s.specType,
+					PNGPath:  p.path,
+				})
 			}
-			if strings.HasSuffix(strings.ToLower(name), ".png") {
-				base := strings.TrimSuffix(name, filepath.Ext(name))
-				p := seen[base]
-				p.BaseName = base
-				if p.PNGPath == "" {
-					p.PNGPath = full
-				}
-				seen[base] = p
-			}
+			break
 		}
 	}
-	out := make([]ArtifactPair, 0, len(seen))
-	for _, p := range seen {
-		out = append(out, p)
+
+	// Pass 3: include unpaired specs and PNGs so missing-pair diagnostics remain intact.
+	for i, s := range specs {
+		if usedSpec[i] || seenBase[s.base] {
+			continue
+		}
+		seenBase[s.base] = true
+		pairs = append(pairs, ArtifactPair{
+			BaseName: s.base,
+			SpecPath: s.path,
+			SpecType: s.specType,
+		})
 	}
-	return out
+	for j, p := range pngs {
+		if usedPNG[j] || seenBase[p.base] {
+			continue
+		}
+		seenBase[p.base] = true
+		pairs = append(pairs, ArtifactPair{
+			BaseName: p.base,
+			PNGPath:  p.path,
+		})
+	}
+
+	return pairs
 }
 
 func splitSpecName(name string) (base, specType string) {

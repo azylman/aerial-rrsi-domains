@@ -1,1 +1,1 @@
-Read `requirements.md` and inspect all files under `data/`. Produce all 10 declarative source specifications and high-resolution rendered PNG images under `charts/` so that each figure clearly answers its question.
+Read `requirements.md` and inspect all files under `data/`. Produce all 10 deliverables under `charts/` using the required filename prefixes so that each item clearly answers its question.
