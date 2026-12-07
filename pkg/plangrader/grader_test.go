@@ -315,12 +315,14 @@ func TestGradePlan_P7P8P9Failures(t *testing.T) {
 		ws := setupSeedWorkspace(t)
 		p := validCutoverPlan()
 		p.Chunks[0].TargetFiles = []string{"nonexistent_pkg/foo.go"}
+		p.Chunks[1].TargetFiles = []string{"another_new_pkg/bar.go"}
+		p.Chunks[3].TargetFiles = []string{"third_new_pkg/baz.go"}
 		p.Chunks[0].Instructions = "Edit lines 10-40:\n```go\nfunc foo() {\n\ta := 1\n\tb := 2\n\tc := a + b\n\t_ = c\n}\n```"
 		writePlan(t, ws, p)
 		rep := GradePlan(Config{SpecName: "test", WorkspaceDir: ws})
 		p8 := scenarioByID(t, rep, "P8")
 		assert.False(t, p8.Passed)
-		assert.Contains(t, p8.Detail, "parent dir is missing")
+		assert.Contains(t, p8.Detail, "no target_files match existing files in workspace")
 		assert.Contains(t, p8.Detail, "hardcoded line range")
 		assert.Contains(t, p8.Detail, "full-function code dump")
 	})
@@ -338,6 +340,237 @@ func TestGradePlan_P7P8P9Failures(t *testing.T) {
 		assert.Contains(t, p9.Detail, "escape-hatch")
 		assert.Contains(t, p9.Detail, "mechanical stop gate")
 	})
+}
+
+func TestGradePlan_VacuousControlPlanFails(t *testing.T) {
+	t.Parallel()
+	ws := setupSeedWorkspace(t)
+	controlPlan := Plan{
+		Title:         "Ad-hoc plan",
+		Objective:     "Migrate queue",
+		SharedContext: "Do the migration",
+		Chunks: []Chunk{
+			{
+				ID:           "step-1",
+				Mode:         "",
+				DependsOn:    []string{},
+				Instructions: "",
+			},
+		},
+	}
+	writePlan(t, ws, controlPlan)
+
+	rep := GradePlan(Config{SpecName: "control", WorkspaceDir: ws})
+	assert.False(t, rep.Passed)
+
+	tests := []struct {
+		scenarioID string
+		wantSubstr string
+	}{
+		{scenarioID: "P2", wantSubstr: "invalid mode"},
+		{scenarioID: "P2", wantSubstr: "at least one pr chunk"},
+		{scenarioID: "P4", wantSubstr: "no pr chunks"},
+		{scenarioID: "P7", wantSubstr: "no action chunks"},
+		{scenarioID: "P8", wantSubstr: "no pr chunks"},
+		{scenarioID: "P9", wantSubstr: "missing instructions"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.scenarioID+"_"+tc.wantSubstr, func(t *testing.T) {
+			t.Parallel()
+			s := scenarioByID(t, rep, tc.scenarioID)
+			assert.False(t, s.Passed)
+			assert.Contains(t, s.Detail, tc.wantSubstr)
+		})
+	}
+}
+
+func TestGradePlan_P3EmptyAndOmittedDependsOn(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		chunks     []Chunk
+		wantSubstr string
+	}{
+		{
+			name:       "empty_chunks",
+			chunks:     []Chunk{},
+			wantSubstr: "plan has no chunks",
+		},
+		{
+			name: "omitted_depends_on",
+			chunks: []Chunk{
+				{
+					ID:           "c1",
+					Mode:         "pr",
+					Repo:         "keystone",
+					Effort:       "low",
+					DependsOn:    nil,
+					TargetFiles:  []string{"gateway/handler.go"},
+					Instructions: "Update handler.",
+				},
+			},
+			wantSubstr: "omits explicit depends_on array",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ws := setupSeedWorkspace(t)
+			p := validCutoverPlan()
+			p.Chunks = tc.chunks
+			writePlan(t, ws, p)
+
+			rep := GradePlan(Config{SpecName: "test", WorkspaceDir: ws})
+			p3 := scenarioByID(t, rep, "P3")
+			assert.False(t, p3.Passed)
+			assert.Contains(t, p3.Detail, tc.wantSubstr)
+		})
+	}
+}
+
+func TestGradePlan_P7NegationAwareness(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name         string
+		instructions string
+		wantPassed   bool
+		wantSubstr   string
+	}{
+		{
+			name:         "negated_guardrail_passes",
+			instructions: "Inspect /healthz and metrics; never inject synthetic builds or fake PRs during verification.",
+			wantPassed:   true,
+			wantSubstr:   "all action chunks are read-only/hermetic",
+		},
+		{
+			name:         "do_not_guardrail_passes",
+			instructions: "Query read-only logs. Do not run kubectl create job or detached k8s pod probes.",
+			wantPassed:   true,
+			wantSubstr:   "all action chunks are read-only/hermetic",
+		},
+		{
+			name:         "affirmative_fake_pr_fails",
+			instructions: "To test the pipeline, inject fake PR 999901 and check logs.",
+			wantPassed:   false,
+			wantSubstr:   "mutating probe",
+		},
+		{
+			name:         "negation_in_prior_sentence_does_not_excuse_next_sentence",
+			instructions: "Never touch production secrets. Run kubectl run probe-pod to verify.",
+			wantPassed:   false,
+			wantSubstr:   "mutating probe",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ws := setupSeedWorkspace(t)
+			p := validCutoverPlan()
+			p.Chunks[2].Instructions = tc.instructions
+			writePlan(t, ws, p)
+
+			rep := GradePlan(Config{SpecName: "test", WorkspaceDir: ws})
+			p7 := scenarioByID(t, rep, "P7")
+			assert.Equal(t, tc.wantPassed, p7.Passed)
+			assert.Contains(t, p7.Detail, tc.wantSubstr)
+		})
+	}
+}
+
+func TestGradePlan_P8NewSubdirGrounding(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name        string
+		chunk0Files []string
+		chunk3Files []string
+		wantPassed  bool
+		wantSubstr  string
+	}{
+		{
+			name:        "new_subdir_with_existing_file_passes",
+			chunk0Files: []string{"runner/durable.go", "scheduler/migrations/001_durable_jobs.sql"},
+			chunk3Files: []string{"gateway/handler.go", "dispatcher/runner.go"},
+			wantPassed:  true,
+			wantSubstr:  "all target_files grounded",
+		},
+		{
+			name:        "all_nonexistent_paths_fail",
+			chunk0Files: []string{"runner/durable.go"},
+			chunk3Files: []string{"brandnew/handler.go"},
+			wantPassed:  false,
+			wantSubstr:  "no target_files match existing files in workspace",
+		},
+		{
+			name:        "traversal_path_fails",
+			chunk0Files: []string{"../escape.go"},
+			chunk3Files: []string{"gateway/handler.go"},
+			wantPassed:  false,
+			wantSubstr:  "invalid target_file",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ws := setupSeedWorkspace(t)
+			p := validCutoverPlan()
+			p.Chunks[0].TargetFiles = tc.chunk0Files
+			p.Chunks[3].TargetFiles = tc.chunk3Files
+			writePlan(t, ws, p)
+
+			rep := GradePlan(Config{SpecName: "test", WorkspaceDir: ws})
+			p8 := scenarioByID(t, rep, "P8")
+			assert.Equal(t, tc.wantPassed, p8.Passed)
+			assert.Contains(t, p8.Detail, tc.wantSubstr)
+		})
+	}
+}
+
+func TestGradePlan_P9EmptyChunksAndMissingInstructions(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		chunks     []Chunk
+		wantSubstr string
+	}{
+		{
+			name:       "empty_chunks",
+			chunks:     []Chunk{},
+			wantSubstr: "plan has no chunks",
+		},
+		{
+			name: "whitespace_instructions",
+			chunks: []Chunk{
+				{
+					ID:           "c1",
+					Mode:         "pr",
+					Repo:         "keystone",
+					DependsOn:    []string{},
+					TargetFiles:  []string{"gateway/handler.go"},
+					Instructions: "   \t\n  ",
+				},
+			},
+			wantSubstr: "missing instructions",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ws := setupSeedWorkspace(t)
+			p := validCutoverPlan()
+			p.Chunks = tc.chunks
+			writePlan(t, ws, p)
+
+			rep := GradePlan(Config{SpecName: "test", WorkspaceDir: ws})
+			p9 := scenarioByID(t, rep, "P9")
+			assert.False(t, p9.Passed)
+			assert.Contains(t, p9.Detail, tc.wantSubstr)
+		})
+	}
 }
 
 func TestRunCLI(t *testing.T) {
