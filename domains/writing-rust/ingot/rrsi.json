@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "skill": "writing-rust",
+  "spec": "requirements.md",
+  "prompt_file": "prompt.md",
+  "seed_dir": "seed",
+  "verifier": "ingot-grader",
+  "critic_denylist": [
+    "ingot",
+    "ingot-grader",
+    "/v1/ingest",
+    "/v1/receipts"
+  ],
+  "split": "ood"
+}
