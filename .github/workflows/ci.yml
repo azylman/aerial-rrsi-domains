@@ -35,7 +35,7 @@ jobs:
 
           root = pathlib.Path("domains")
           manifests = sorted(root.glob("*/*/rrsi.json"))
-          assert len(manifests) == 34, f"expected 34 manifests, found {len(manifests)}"
+          assert len(manifests) == 35, f"expected 35 manifests, found {len(manifests)}"
           verifier_re = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
           for mpath in manifests:
               data = json.loads(mpath.read_text())
@@ -84,6 +84,10 @@ jobs:
             domain_dir: domains/writing-go/bellows
             dockerfile: Dockerfile.go-pg
             verifier_pkg: cmd/bellows-grader
+          - image: rrsi-domain-writing-rust-foundry
+            domain_dir: domains/writing-rust/foundry
+            dockerfile: Dockerfile.rust
+            verifier_pkg: cmd/foundry-grader
           - image: rrsi-domain-system-design-resilience-pulse
             domain_dir: domains/system-design-resilience/pulse
             verifier_pkg: cmd/pulse-chaos

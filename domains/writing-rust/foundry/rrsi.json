@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "skill": "writing-rust",
+  "spec": "requirements.md",
+  "prompt_file": "prompt.md",
+  "seed_dir": "seed",
+  "verifier": "foundry-grader",
+  "critic_denylist": [
+    "foundry",
+    "foundry-grader",
+    "/v1/endpoints",
+    "/deliveries",
+    "/ping"
+  ],
+  "split": "id"
+}
