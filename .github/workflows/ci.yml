@@ -35,7 +35,7 @@ jobs:
 
           root = pathlib.Path("domains")
           manifests = sorted(root.glob("*/*/rrsi.json"))
-          assert len(manifests) == 35, f"expected 35 manifests, found {len(manifests)}"
+          assert len(manifests) == 36, f"expected 36 manifests, found {len(manifests)}"
           verifier_re = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
           for mpath in manifests:
               data = json.loads(mpath.read_text())
@@ -88,6 +88,10 @@ jobs:
             domain_dir: domains/writing-rust/foundry
             dockerfile: Dockerfile.rust
             verifier_pkg: cmd/foundry-grader
+          - image: rrsi-domain-writing-rust-smelt
+            domain_dir: domains/writing-rust/smelt
+            dockerfile: Dockerfile.rust
+            verifier_pkg: cmd/smelt-grader
           - image: rrsi-domain-system-design-resilience-pulse
             domain_dir: domains/system-design-resilience/pulse
             verifier_pkg: cmd/pulse-chaos
