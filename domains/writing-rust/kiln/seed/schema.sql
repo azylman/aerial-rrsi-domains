@@ -1,0 +1,1 @@
+-- Declarative PostgreSQL schema for Kiln.
