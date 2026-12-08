@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "skill": "writing-rust",
+  "spec": "requirements.md",
+  "prompt_file": "prompt.md",
+  "seed_dir": "seed",
+  "verifier": "smelt-grader",
+  "critic_denylist": [
+    "smelt",
+    "smelt-grader",
+    "/v1/links",
+    "/r/"
+  ],
+  "split": "id"
+}
