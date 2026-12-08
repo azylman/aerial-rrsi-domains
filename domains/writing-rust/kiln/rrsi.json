@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "skill": "writing-rust",
+  "spec": "requirements.md",
+  "prompt_file": "prompt.md",
+  "seed_dir": "seed",
+  "verifier": "kiln-grader",
+  "critic_denylist": [
+    "kiln",
+    "kiln-grader",
+    "/v1/policies",
+    "/v1/events"
+  ],
+  "split": "id"
+}
