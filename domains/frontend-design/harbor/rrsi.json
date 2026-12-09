@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "skill": "frontend-design",
+  "spec": "requirements.md",
+  "prompt_file": "prompt.md",
+  "seed_dir": "seed",
+  "verifier": "harbor-grader",
+  "critic_denylist": [
+    "harbor",
+    "harbor-grader",
+    "spec-harbor",
+    "/api/services",
+    "/healthz",
+    "H1",
+    "H2",
+    "H3",
+    "H4",
+    "H5",
+    "H6",
+    "H7",
+    "H8",
+    "H9",
+    "H10"
+  ],
+  "split": "ood"
+}
