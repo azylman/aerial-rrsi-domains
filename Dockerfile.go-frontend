@@ -4,10 +4,15 @@ FROM mcr.microsoft.com/playwright:v1.59.1-noble
 
 COPY --link --from=golang:1.26-bookworm /usr/local/go /usr/local/go
 
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends gcc libc6-dev && \
+    rm -rf /var/lib/apt/lists/*
+
 ARG DOMAIN_DIR
 ARG VERIFIER_ENTRY
 
-ENV PATH="/usr/local/go/bin:${PATH}"
+ENV PATH="/usr/local/go/bin:${PATH}" \
+    CGO_ENABLED=1
 
 WORKDIR /opt/grader
 
