@@ -1,0 +1,36 @@
+# syntax=docker/dockerfile:1
+
+FROM mcr.microsoft.com/playwright:v1.59.1-noble
+
+COPY --link --from=golang:1.26-bookworm /usr/local/go /usr/local/go
+
+ARG DOMAIN_DIR
+ARG VERIFIER_ENTRY
+
+ENV PATH="/usr/local/go/bin:${PATH}"
+
+WORKDIR /opt/grader
+
+RUN npm init -y >/dev/null 2>&1 && \
+    npm install --no-save --exact playwright@1.59.1
+
+COPY pkg/frontendgrader/ ./pkg/frontendgrader/
+COPY domains/ ./domains/
+
+RUN test -n "${DOMAIN_DIR}" && test -n "${VERIFIER_ENTRY}" && \
+    test -f "${VERIFIER_ENTRY}" && \
+    if ! getent group 1000 >/dev/null; then groupadd --gid 1000 rrsi; fi && \
+    if ! getent passwd 1000 >/dev/null; then useradd --uid 1000 --gid 1000 --create-home --shell /bin/sh rrsi; fi && \
+    mkdir -p /workspace /domain/spec && \
+    cp "${DOMAIN_DIR}/rrsi.json" "${DOMAIN_DIR}/requirements.md" /domain/spec/ && \
+    if [ -f "${DOMAIN_DIR}/prompt.md" ]; then cp "${DOMAIN_DIR}/prompt.md" /domain/spec/; fi && \
+    if [ -d "${DOMAIN_DIR}/seed" ]; then cp -a "${DOMAIN_DIR}/seed" /domain/spec/seed; fi && \
+    printf '#!/bin/sh\nexec node "/opt/grader/%s" "$@"\n' "${VERIFIER_ENTRY}" > /domain/verify && \
+    chmod 0755 /domain/verify && \
+    chown -R 1000:1000 /workspace /domain /opt/grader
+
+ENV HOME=/tmp \
+    PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+
+USER 1000:1000
+WORKDIR /workspace
