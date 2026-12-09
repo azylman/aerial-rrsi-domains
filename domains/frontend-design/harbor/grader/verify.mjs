@@ -546,7 +546,7 @@ async function main() {
             .join("; ");
           throw new Error(`AST audit failed with ${audit.violations.length} violation(s): ${summary}`);
         }
-        return `audited ${audit.sourceFiles.length} source files with zero violations`;
+        return `audited ${audit.sourceFileCount} source files with zero violations`;
       })
     );
   } finally {
