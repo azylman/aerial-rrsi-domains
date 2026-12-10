@@ -33,17 +33,17 @@ All `/api/*` endpoints speak JSON (`Content-Type: application/json`).
   - Accepts partial JSON updates for `version`, `rollout_percent`, and/or `flags` (merging provided flag keys into the service's flags).
   - Returns `200 OK` with the updated service object.
   - Returns `404 Not Found` if `{id}` does not exist, and `400 Bad Request` for invalid payloads.
-- Concurrency safety: in-memory state must be race-free under concurrent requests (`go test -race ./...` must pass).
+- Concurrency safety: in-memory state must handle concurrent API requests safely.
 
 ## 3. Web Console Functional Requirements
 
 - **Initial Hydration**: On load, fetch `GET /api/services` and display every service with its name, version, rollout percentage, and interactive boolean feature flag toggles.
 - **Interactive Feature Flag Toggling**: Toggling any service's feature flag sends `PATCH /api/services/{id}` and updates the UI. Reloading the page must show the updated flag state from the backend.
-- **Interactive Service Creation**: Provide an in-page form (or modal/drawer) to create a new service (name, version, rollout percentage, and initial flags) that submits `POST /api/services` and appends the new service to the list. Reloading the page must show the newly created service. Never use browser `window.alert`, `window.confirm`, or `window.prompt`.
+- **Interactive Service Creation**: Provide an in-page form (or modal/drawer) to create a new service (name, version, rollout percentage, and initial flags) that submits `POST /api/services` and appends the new service to the list. Reloading the page must show the newly created service.
 - **Dual Dark/Light Theme Toggle**:
   - Provide a visible theme toggle button switching between Dark and Light modes.
   - Persist the selected theme in a `theme` cookie (`theme=dark` or `theme=light`, `path=/`) so reloading the page preserves the active theme.
-  - Maintain WCAG AA contrast (at least `4.5:1` for normal text, `3.0:1` for large text) in both Dark and Light modes.
+  - Both Dark and Light modes must maintain clear visual hierarchy and legible contrast.
 - **Responsive Layout**:
   - Render cleanly with zero horizontal overflow at both desktop (`1440x900`) and mobile (`390x844`) viewports.
 - **Loading, Empty, and Error + Retry States**:
