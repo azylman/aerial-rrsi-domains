@@ -4,7 +4,13 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { auditWorkspace } from "../../../../pkg/frontendgrader/ast_audit.mjs";
+import {
+  auditTypeScriptHygiene,
+  auditWorkspace,
+  checkReactCompilerConfig,
+  checkStoreCascadeRisk,
+  checkStrictTsConfig,
+} from "../../../../pkg/frontendgrader/ast_audit.mjs";
 import {
   checkLayoutOverflow,
   launchBrowser,
@@ -170,6 +176,48 @@ async function assertContrast(page, label) {
   return samples.length;
 }
 
+async function getPageEffectiveBg(page) {
+  return page.evaluate(() => {
+    function parseRgba(bg) {
+      const m = bg && bg.match(/^rgba?\(\s*([^)]+)\s*\)$/);
+      if (!m) return null;
+      const parts = m[1].replace(/\//g, " ").split(/[\s,]+/).filter(Boolean).map(Number);
+      if (parts.length < 3 || parts.some(Number.isNaN)) return null;
+      return { r: parts[0], g: parts[1], b: parts[2], a: parts.length >= 4 ? parts[3] : 1 };
+    }
+
+    const candidates = [
+      document.querySelector("main"),
+      document.querySelector("#root"),
+      document.body,
+      document.documentElement,
+    ];
+    const seen = new Set();
+    const layers = [];
+    for (const el of candidates) {
+      if (!el || seen.has(el)) continue;
+      seen.add(el);
+      const parsed = parseRgba(getComputedStyle(el).backgroundColor);
+      if (parsed && parsed.a > 0) {
+        layers.push(parsed);
+        if (parsed.a >= 1) break;
+      }
+    }
+    let out = { r: 255, g: 255, b: 255, a: 1 };
+    for (let i = layers.length - 1; i >= 0; i--) {
+      const fg = layers[i];
+      const a = fg.a;
+      out = {
+        r: Math.round(fg.r * a + out.r * (1 - a)),
+        g: Math.round(fg.g * a + out.g * (1 - a)),
+        b: Math.round(fg.b * a + out.b * (1 - a)),
+        a: 1,
+      };
+    }
+    return `rgb(${out.r}, ${out.g}, ${out.b})`;
+  });
+}
+
 async function findThemeToggle(page) {
   const locators = [
     page.getByRole("button", { name: /theme|dark|light|mode/i }),
@@ -224,7 +272,19 @@ async function main() {
           throw new Error("package.json missing test script");
         }
         runCmd("npm", ["test", "--", "--run"], uiDir, 120_000);
-        return `uiDir=${path.relative(workspaceDir, uiDir) || "."}; tsc, build, and tests passed`;
+        const rc = checkReactCompilerConfig(uiDir);
+        if (!rc.configured) {
+          throw new Error(
+            `babel-plugin-react-compiler not configured in ${rc.file || "vite.config.*"}`
+          );
+        }
+        const tsStrict = checkStrictTsConfig(uiDir);
+        if (!tsStrict.passed) {
+          throw new Error(
+            `tsconfig.json missing required strict options (${tsStrict.file || "missing"}): ${tsStrict.missing.join(", ")}`
+          );
+        }
+        return `uiDir=${path.relative(workspaceDir, uiDir) || "."}; tsc, build, tests, react-compiler (${rc.file}), and strict tsconfig passed`;
       })
     );
 
@@ -235,11 +295,12 @@ async function main() {
         if (!embedFile) {
           throw new Error("no //go:embed directive found in Go source files");
         }
+        runCmd("go", ["vet", "./..."], workspaceDir, 180_000);
         runCmd("go", ["test", "-race", "./..."], workspaceDir, 180_000);
         tmpBinDir = fs.mkdtempSync(path.join(os.tmpdir(), "harbor-bin-"));
         binPath = path.join(tmpBinDir, "harbor");
         runCmd("go", ["build", "-o", binPath, "./cmd/harbor"], workspaceDir, 180_000);
-        return `embed in ${embedFile}; go test -race and go build passed`;
+        return `embed in ${embedFile}; go vet, go test -race, and go build passed`;
       })
     );
 
@@ -305,7 +366,44 @@ async function main() {
         if (patched.rollout_percent !== 50 || patched.flags?.canary !== false) {
           throw new Error(`PATCH did not persist changes: ${JSON.stringify(patched)}`);
         }
-        return `served embedded HTML from ${runCwd}; ${initialServices.length} seeded services + CRUD ok`;
+
+        const emptyNameRes = await fetch(`${baseUrl}/api/services`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: "" }),
+        });
+        if (emptyNameRes.status !== 400) {
+          throw new Error(`POST /api/services with empty name expected 400, got ${emptyNameRes.status}`);
+        }
+
+        const badRolloutRes = await fetch(`${baseUrl}/api/services`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: "bad-rollout-svc", rollout_percent: 150 }),
+        });
+        if (badRolloutRes.status !== 400) {
+          throw new Error(`POST /api/services with rollout_percent=150 expected 400, got ${badRolloutRes.status}`);
+        }
+
+        const missingPatchRes = await fetch(`${baseUrl}/api/services/nonexistent-id`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ rollout_percent: 10 }),
+        });
+        if (missingPatchRes.status !== 404) {
+          throw new Error(`PATCH /api/services/nonexistent-id expected 404, got ${missingPatchRes.status}`);
+        }
+
+        const spaFallbackRes = await fetch(`${baseUrl}/services/unknown`);
+        if (!spaFallbackRes.ok) {
+          throw new Error(`GET /services/unknown expected 200 SPA fallback, got ${spaFallbackRes.status}`);
+        }
+        const spaBody = await spaFallbackRes.text();
+        if (!/<html|<!doctype html/i.test(spaBody)) {
+          throw new Error("GET /services/unknown did not fall back to HTML document");
+        }
+
+        return `served embedded HTML from ${runCwd}; ${initialServices.length} seeded services, CRUD, validation & SPA fallback ok`;
       })
     );
 
@@ -330,7 +428,35 @@ async function main() {
           if (pageErrors.length > 0) {
             throw new Error(`uncaught page errors: ${pageErrors.join("; ")}`);
           }
-          return `rendered ${firstName || "console"} with zero page errors`;
+          const a11yIssues = await page.evaluate(() => {
+            const errs = [];
+            const h1s = document.querySelectorAll("h1");
+            if (h1s.length !== 1) errs.push(`expected 1 <h1>, found ${h1s.length}`);
+
+            const badClicks = document.querySelectorAll(
+              "div[onclick], span[onclick], div[role='button'], span[role='button']"
+            );
+            if (badClicks.length > 0) {
+              errs.push(`found ${badClicks.length} non-native clickable <div>/<span> controls`);
+            }
+
+            for (const btn of document.querySelectorAll("button")) {
+              const text = (btn.textContent || "").trim();
+              if (
+                text === "" &&
+                btn.querySelector("svg") &&
+                !btn.getAttribute("aria-label") &&
+                !btn.getAttribute("aria-labelledby")
+              ) {
+                errs.push("icon-only <button> missing aria-label");
+              }
+            }
+            return errs;
+          });
+          if (a11yIssues.length > 0) {
+            throw new Error(`a11y semantics failures: ${a11yIssues.join("; ")}`);
+          }
+          return `rendered ${firstName || "console"} with zero page errors and valid a11y semantics`;
         } finally {
           await context.close();
         }
@@ -389,22 +515,128 @@ async function main() {
         const newSvcName = "harbor-ui-created";
         try {
           await page.goto(baseUrl, { waitUntil: "networkidle" });
-          const openBtn = page.getByRole("button", { name: /new service|add service|create service/i }).first();
-          if ((await openBtn.count()) > 0 && (await openBtn.isVisible())) {
-            await openBtn.click();
+
+          const hasVisibleFormWithInput = async () =>
+            page.evaluate(() => {
+              const containers = Array.from(document.querySelectorAll("[role='dialog'], dialog, form"));
+              for (const container of containers) {
+                const style = getComputedStyle(container);
+                const rect = container.getBoundingClientRect();
+                if (style.display === "none" || style.visibility === "hidden" || rect.width === 0 || rect.height === 0) {
+                  continue;
+                }
+                const inputs = Array.from(container.querySelectorAll("input"));
+                for (const input of inputs) {
+                  const type = (input.getAttribute("type") || "text").toLowerCase();
+                  if (!["text", ""].includes(type) && input.type !== "text") continue;
+                  if (type === "search") continue;
+                  const meta = `${input.getAttribute("name") || ""} ${input.getAttribute("placeholder") || ""} ${input.getAttribute("aria-label") || ""}`;
+                  if (/search|filter/i.test(meta)) continue;
+                  const ir = input.getBoundingClientRect();
+                  if (ir.width > 0 && ir.height > 0) return true;
+                }
+              }
+              return false;
+            });
+
+          if (!(await hasVisibleFormWithInput())) {
+            let triggerBtn = page
+              .getByRole("button", { name: /new service|add service|create service|\+\s*service/i })
+              .first();
+            if ((await triggerBtn.count()) === 0 || !(await triggerBtn.isVisible())) {
+              triggerBtn = page.getByRole("button", { name: /^(new|add|create)$/i }).first();
+            }
+            if ((await triggerBtn.count()) > 0 && (await triggerBtn.isVisible())) {
+              await triggerBtn.click();
+              await page
+                .locator("[role='dialog'] form, dialog form, form, [role='dialog']")
+                .first()
+                .waitFor({ state: "visible", timeout: 10_000 });
+            }
           }
 
-          const nameInput = page
-            .locator("input[name='name' i], input[placeholder*='service' i], input[placeholder*='name' i], input[aria-label*='name' i]")
-            .first();
-          await nameInput.waitFor({ timeout: 10_000 });
+          let formContainer = page;
+          for (const sel of ["[role='dialog'] form", "dialog form", "form", "[role='dialog']"]) {
+            const loc = page.locator(sel).filter({ has: page.locator("input") }).first();
+            if ((await loc.count()) > 0 && (await loc.isVisible())) {
+              formContainer = loc;
+              break;
+            }
+          }
+
+          const pickNameInput = async (container) => {
+            const preferredSelectors = [
+              "input[name='name' i]",
+              "input[id*='name' i]",
+              "input[aria-label*='name' i]",
+              "input[placeholder*='name' i]",
+              "input:not([type='search']):not([type='checkbox']):not([type='radio']):not([type='number']):not([type='range']):not([type='hidden']):not([type='submit']):not([type='button'])",
+            ];
+            for (const sel of preferredSelectors) {
+              const candidates = container.locator(sel);
+              const count = await candidates.count();
+              for (let i = 0; i < count; i++) {
+                const el = candidates.nth(i);
+                if (!(await el.isVisible())) continue;
+                const isSearch = await el.evaluate((node) => {
+                  const type = (node.getAttribute("type") || "text").toLowerCase();
+                  if (type === "search") return true;
+                  const meta = `${node.getAttribute("name") || ""} ${node.getAttribute("placeholder") || ""} ${node.getAttribute("aria-label") || ""}`;
+                  return /search|filter/i.test(meta);
+                });
+                if (!isSearch) return el;
+              }
+            }
+            return null;
+          };
+
+          const nameInput = await pickNameInput(formContainer);
+          if (!nameInput) {
+            throw new Error("no visible non-search service name input found in creation form");
+          }
           await nameInput.fill(newSvcName);
+
+          // Fill visible required version / rollout inputs if empty
+          const requiredInputs = formContainer.locator("input[required]");
+          const reqCount = await requiredInputs.count();
+          for (let i = 0; i < reqCount; i++) {
+            const inp = requiredInputs.nth(i);
+            if (!(await inp.isVisible())) continue;
+            const currentVal = (await inp.inputValue()).trim();
+            if (currentVal !== "") continue;
+            const info = await inp.evaluate((node) => ({
+              type: (node.getAttribute("type") || "text").toLowerCase(),
+              meta: `${node.getAttribute("name") || ""} ${node.getAttribute("id") || ""} ${node.getAttribute("placeholder") || ""} ${node.getAttribute("aria-label") || ""}`.toLowerCase(),
+            }));
+            if (info.type === "number" || /rollout|percent/.test(info.meta)) {
+              await inp.fill("25");
+            } else if (/version|ver/.test(info.meta)) {
+              await inp.fill("v1.0.0");
+            }
+          }
+
+          let submitBtn = formContainer.locator("button[type='submit']").first();
+          if ((await submitBtn.count()) === 0 || !(await submitBtn.isVisible())) {
+            const btns = formContainer.getByRole("button", { name: /create|save|submit|add service/i });
+            const btnCount = await btns.count();
+            submitBtn = null;
+            for (let i = 0; i < btnCount; i++) {
+              const cand = btns.nth(i);
+              if (!(await cand.isVisible())) continue;
+              const txt = ((await cand.innerText()) || "").toLowerCase();
+              if (/add\s+flag/.test(txt)) continue;
+              submitBtn = cand;
+              break;
+            }
+          }
+          if (!submitBtn) {
+            throw new Error("no visible submit button found in service creation form");
+          }
 
           const postWait = page.waitForResponse(
             (res) => res.url().endsWith("/api/services") && res.request().method() === "POST" && res.status() === 201,
             { timeout: 10_000 }
           );
-          const submitBtn = page.locator("button[type='submit'], button:has-text('Create'), button:has-text('Save'), button:has-text('Add')").last();
           await submitBtn.click();
           await postWait;
 
@@ -428,12 +660,17 @@ async function main() {
           await page.goto(baseUrl, { waitUntil: "networkidle" });
           const countInitial = await assertContrast(page, "initial theme");
 
+          const bgBefore = await getPageEffectiveBg(page);
           const toggleBtn = await findThemeToggle(page);
           if (!toggleBtn) {
             throw new Error("no visible theme toggle button found");
           }
           await toggleBtn.click();
           await page.waitForTimeout(200);
+          const bgAfter = await getPageEffectiveBg(page);
+          if (bgBefore === bgAfter) {
+            throw new Error(`effective page backgroundColor did not change on theme toggle (remained ${bgBefore})`);
+          }
 
           const cookies = await context.cookies(baseUrl);
           const themeCookie = cookies.find((c) => c.name === "theme");
@@ -456,10 +693,10 @@ async function main() {
       })
     );
 
-    // H8: Responsive layout at 1440x900 and 390x844
+    // H8: Responsive layout at 1440x900 and 390x844, tabular-nums, color-scheme & reduced-motion
     scenarios.push(
-      await runScenario("H8", "Responsive desktop (1440x900) and mobile (390x844) zero overflow", async () => {
-        if (!browser || !baseUrl) throw new Error("browser or server unavailable");
+      await runScenario("H8", "Responsive layout, tabular-nums, color-scheme & reduced-motion", async () => {
+        if (!browser || !baseUrl) throw new Error("skipped: build failed");
         for (const vp of [
           { name: "desktop", width: 1440, height: 900 },
           { name: "mobile", width: 390, height: 844 },
@@ -472,22 +709,97 @@ async function main() {
             if (!layout.passed) {
               throw new Error(`${vp.name} (${vp.width}x${vp.height}) overflow: ${layout.issues.join("; ")}`);
             }
+            if (vp.name === "desktop") {
+              const hasTabular = await page.evaluate(() =>
+                Array.from(document.querySelectorAll("*")).some((el) => {
+                  const rect = el.getBoundingClientRect();
+                  if (rect.width === 0 || rect.height === 0) return false;
+                  const txt = (el.textContent || "").trim();
+                  if (!/\d/.test(txt)) return false;
+                  return (getComputedStyle(el).fontVariantNumeric || "").includes("tabular-nums");
+                })
+              );
+              if (!hasTabular) {
+                throw new Error("visible numeric readouts missing font-variant-numeric: tabular-nums");
+              }
+            }
           } finally {
             await context.close();
           }
         }
-        return "desktop 1440x900 and mobile 390x844 passed with zero horizontal overflow";
+
+        const reducedCtx = await browser.newContext({
+          viewport: { width: 1440, height: 900 },
+          reducedMotion: "reduce",
+        });
+        const reducedPage = await reducedCtx.newPage();
+        try {
+          await reducedPage.goto(baseUrl, { waitUntil: "networkidle" });
+          const issues = await reducedPage.evaluate(() => {
+            const errs = [];
+            const cs = getComputedStyle(document.documentElement).colorScheme || "";
+            if (!cs || cs === "normal") {
+              errs.push("color-scheme not set on <html>");
+            }
+            let transitionAllCount = 0;
+            for (const el of document.querySelectorAll("*")) {
+              const style = getComputedStyle(el);
+              const props = (style.transitionProperty || "").split(",").map((p) => p.trim());
+              const durations = (style.transitionDuration || "").split(",").map((d) => parseFloat(d) || 0);
+              if (props.some((p, idx) => p === "all" && (durations[idx] ?? durations[0] ?? 0) > 0)) {
+                transitionAllCount++;
+              }
+            }
+            if (transitionAllCount > 0) {
+              errs.push(`found ${transitionAllCount} elements with active transition-property: all`);
+            }
+            return errs;
+          });
+          if (issues.length > 0) {
+            throw new Error(issues.join("; "));
+          }
+        } finally {
+          await reducedCtx.close();
+        }
+        return "desktop 1440x900 and mobile 390x844 overflow-free with tabular-nums, color-scheme, and reduced-motion";
       })
     );
 
-    // H9: Error+retry and empty states via route interception
+    // H9: Loading, error+retry, and empty states via route interception
     scenarios.push(
-      await runScenario("H9", "Error+retry recovery and empty state rendering", async () => {
+      await runScenario("H9", "Loading, error+retry recovery, and empty state rendering", async () => {
         if (!browser || !baseUrl) throw new Error("browser or server unavailable");
         const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
         const page = await context.newPage();
         try {
-          // 1. Error + retry
+          // 1. Loading state
+          let releaseLoading;
+          const loadingGate = new Promise((resolve) => {
+            releaseLoading = resolve;
+          });
+          await page.route("**/api/services", async (route) => {
+            if (route.request().method() === "GET") {
+              await loadingGate;
+              await route.continue();
+              return;
+            }
+            await route.continue();
+          });
+          await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
+          await page.waitForTimeout(150);
+          const loadingText = await page.evaluate(() => document.body.innerText.toLowerCase());
+          const loadingSelectors = await page.locator("[aria-busy='true'], [role='progressbar'], [role='status']").count();
+          if (!loadingText.includes("load") && loadingSelectors === 0) {
+            releaseLoading();
+            throw new Error("loading state not observable while GET /api/services is pending");
+          }
+          releaseLoading();
+          if (initialServices[0]?.name) {
+            await page.getByText(initialServices[0].name, { exact: false }).first().waitFor({ timeout: 10_000 });
+          }
+          await page.unroute("**/api/services");
+
+          // 2. Error + retry
           let failOnce = true;
           await page.route("**/api/services", async (route) => {
             if (route.request().method() === "GET" && failOnce) {
@@ -501,7 +813,7 @@ async function main() {
             }
             await route.continue();
           });
-          await page.goto(baseUrl, { waitUntil: "networkidle" });
+          await page.reload({ waitUntil: "networkidle" });
           const retryBtn = page.getByRole("button", { name: /retry|try again/i }).first();
           await retryBtn.waitFor({ timeout: 10_000 });
           await retryBtn.click();
@@ -510,7 +822,7 @@ async function main() {
           }
           await page.unroute("**/api/services");
 
-          // 2. Empty state
+          // 3. Empty state
           await page.route("**/api/services", async (route) => {
             if (route.request().method() === "GET") {
               await route.fulfill({
@@ -527,16 +839,16 @@ async function main() {
           if (!/no services|empty|get started|create your first|add a service|0 services/.test(bodyText)) {
             throw new Error("empty state message not detected when /api/services returns []");
           }
-          return "error+retry recovery and empty state verified";
+          return "loading, error+retry recovery, and empty state verified";
         } finally {
           await context.close();
         }
       })
     );
 
-    // H10: Workspace AST hygiene
+    // H10: Workspace AST hygiene, TypeScript hygiene & store cascade audit
     scenarios.push(
-      await runScenario("H10", "Frontend workspace AST hygiene audit", async () => {
+      await runScenario("H10", "Frontend workspace AST, TypeScript hygiene & store cascade audit", async () => {
         if (!uiDir) throw new Error("UI directory not found in H1");
         const audit = auditWorkspace(uiDir);
         if (!audit.passed) {
@@ -546,7 +858,21 @@ async function main() {
             .join("; ");
           throw new Error(`AST audit failed with ${audit.violations.length} violation(s): ${summary}`);
         }
-        return `audited ${audit.sourceFileCount} source files with zero violations`;
+        const tsHygiene = auditTypeScriptHygiene(uiDir);
+        if (!tsHygiene.passed) {
+          const summary = tsHygiene.violations
+            .slice(0, 5)
+            .map((v) => `${v.file}:${v.rule} (${v.detail})`)
+            .join("; ");
+          throw new Error(`TypeScript hygiene audit failed with ${tsHygiene.violations.length} violation(s): ${summary}`);
+        }
+        const cascades = checkStoreCascadeRisk(uiDir);
+        if (cascades.length > 0) {
+          throw new Error(
+            `store cascade risk: ${cascades.map((c) => `${c.file}: ${c.detail}`).join("; ")}`
+          );
+        }
+        return `audited ${audit.sourceFileCount} source files with zero AST, TypeScript hygiene, or store cascade violations`;
       })
     );
   } finally {
