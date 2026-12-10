@@ -3,9 +3,11 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  auditTypeScriptHygiene,
   auditWorkspace,
   checkReactCompilerConfig,
   checkStoreCascadeRisk,
+  checkStrictTsConfig,
 } from "../../../../pkg/frontendgrader/ast_audit.mjs";
 import {
   checkLayoutOverflow,
@@ -227,7 +229,13 @@ async function main() {
           `babel-plugin-react-compiler not configured in ${rc.file || "vite.config.*"}`
         );
       }
-      return `tsc + vite build passed; react-compiler configured in ${rc.file}`;
+      const tsStrict = checkStrictTsConfig(workspace);
+      if (!tsStrict.passed) {
+        throw new Error(
+          `tsconfig.json missing required strict options (${tsStrict.file || "missing"}): ${tsStrict.missing.join(", ")}`
+        );
+      }
+      return `tsc + vite build passed; react-compiler configured in ${rc.file}; strict tsconfig verified`;
     })
   );
 
@@ -657,7 +665,16 @@ async function main() {
               .join("; ")
           );
         }
-        return `static audit passed across ${audit.sourceFileCount} source files`;
+        const tsHygiene = auditTypeScriptHygiene(workspace);
+        if (!tsHygiene.passed) {
+          throw new Error(
+            tsHygiene.violations
+              .slice(0, 6)
+              .map((v) => `[${v.rule}] ${v.file}: ${v.detail}`)
+              .join("; ")
+          );
+        }
+        return `static audit and TypeScript hygiene passed across ${audit.sourceFileCount} source files`;
       })
     );
 
