@@ -600,7 +600,9 @@ func (sr *suiteRunner) assertRunsPresent(ctx context.Context, baseURL, id, wantS
 		runs, err := sr.getScheduleRuns(ctx, baseURL, id)
 		switch {
 		case err != nil:
-			lastErr = fmt.Errorf("get runs: %w", err)
+			if lastErr == nil || (!errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled)) {
+				lastErr = fmt.Errorf("get runs: %w", err)
+			}
 		case len(runs) > 0 && runs[0].Status == wantStatus:
 			return len(runs), nil
 		default:
