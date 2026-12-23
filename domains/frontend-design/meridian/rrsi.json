@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "skill": "frontend-design",
+  "spec": "requirements.md",
+  "prompt_file": "prompt.md",
+  "seed_dir": "seed",
+  "verifier": "meridian-grader",
+  "critic_denylist": [
+    "meridian",
+    "meridian-grader",
+    "spec-meridian",
+    "/api/overview",
+    "/api/archive",
+    "/api/graph",
+    "M1",
+    "M2",
+    "M3",
+    "M4",
+    "M5",
+    "M6",
+    "M7",
+    "M8",
+    "M9",
+    "M10"
+  ],
+  "split": "id"
+}
