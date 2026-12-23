@@ -603,6 +603,49 @@ async function getActiveFloorSignature(page) {
   });
 }
 
+async function hasVisibleLoadingFallback(page) {
+  return page.evaluate(() => {
+    const re = /\b(loading|skeleton|spinner|fetching|please\s+wait)\b/i;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const nodes = Array.from(
+      document.querySelectorAll(
+        "div, section, article, p, span, h2, h3, [role='progressbar'], [aria-busy='true']"
+      )
+    );
+    for (const el of nodes) {
+      if (el.closest("[aria-hidden='true'], [inert], [role='dialog']")) continue;
+      const r = el.getBoundingClientRect();
+      if (
+        r.width <= 0 ||
+        r.height <= 0 ||
+        r.right <= 10 ||
+        r.left >= vw - 10 ||
+        r.bottom <= 0 ||
+        r.top >= vh
+      ) {
+        continue;
+      }
+      const cs = getComputedStyle(el);
+      if (cs.visibility === "hidden" || cs.display === "none" || Number(cs.opacity) === 0) {
+        continue;
+      }
+      if (el.getAttribute("aria-busy") === "true" || el.getAttribute("role") === "progressbar") {
+        return el.getAttribute("aria-label") || el.getAttribute("role") || "aria-busy";
+      }
+      let directText = "";
+      for (const child of el.childNodes) {
+        if (child.nodeType === Node.TEXT_NODE) directText += child.textContent || "";
+      }
+      directText = directText.trim();
+      if (directText && directText.length <= 120 && re.test(directText)) {
+        return directText;
+      }
+    }
+    return "";
+  });
+}
+
 async function openAssetsDrawer(page) {
   const trigger = page
     .getByRole("button", { name: /assets|inventory/i })
@@ -1460,7 +1503,8 @@ async function main() {
           await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
           await cdp.send("Performance.enable");
           await gotoFloorsReady(page, server.url);
-          await page.waitForTimeout(300);
+          // Allow post-boot requestIdleCallback warming to mount adjacent floor panes under 4x CPU throttle
+          await page.waitForTimeout(1500);
 
           const beforeMetrics = (await cdp.send("Performance.getMetrics")).metrics;
           const layoutBefore = getMetric(beforeMetrics, "LayoutCount");
@@ -1494,7 +1538,30 @@ async function main() {
           });
 
           await performTouchSwipe(cdp, { startX: 1080, endX: 180, y: 420, steps: 16 });
-          await page.waitForTimeout(550);
+          const swipeEndMs = Date.now();
+          let landedReadyMs = null;
+          let loadingFlash = "";
+          let floorSigAfter = floorSigBefore;
+          const pollDeadlineMs = swipeEndMs + 550;
+          while (Date.now() <= pollDeadlineMs) {
+            const sig = await getActiveFloorSignature(page);
+            const fallback = await hasVisibleLoadingFallback(page);
+            if (fallback && !loadingFlash) {
+              loadingFlash = fallback;
+            }
+            if (sig !== floorSigBefore && !fallback) {
+              floorSigAfter = sig;
+              landedReadyMs = Date.now() - swipeEndMs;
+              break;
+            }
+            const remaining = pollDeadlineMs - Date.now();
+            if (remaining <= 0) break;
+            await page.waitForTimeout(Math.min(25, remaining));
+          }
+          const postSwipeElapsed = Date.now() - swipeEndMs;
+          if (postSwipeElapsed < 550) {
+            await page.waitForTimeout(550 - postSwipeElapsed);
+          }
 
           const swipeStats = await page.evaluate(() => {
             window.__vesperRecording = false;
@@ -1510,10 +1577,20 @@ async function main() {
           });
           const afterSwipeMetrics = (await cdp.send("Performance.getMetrics")).metrics;
           const swipeLayoutDelta = Math.round(getMetric(afterSwipeMetrics, "LayoutCount") - layoutBefore);
-          const floorSigAfter = await getActiveFloorSignature(page);
+          if (floorSigAfter === floorSigBefore) {
+            floorSigAfter = await getActiveFloorSignature(page);
+          }
 
           if (floorSigAfter === floorSigBefore) {
             throw new Error("horizontal touch swipe gesture did not advance floor cards");
+          }
+          if (loadingFlash) {
+            throw new Error(`swipe landing flashed loading/fallback state ("${loadingFlash}")`);
+          }
+          if (landedReadyMs === null || landedReadyMs > 350) {
+            throw new Error(
+              `swipe landing readiness took ${landedReadyMs === null ? ">550" : landedReadyMs}ms (> 350ms budget) under 4x CPU throttle`
+            );
           }
           if (swipeStats.scrollOverflow) {
             throw new Error("document horizontal scrollWidth exceeded clientWidth during floor card swipe");
@@ -1593,7 +1670,7 @@ async function main() {
             );
           }
 
-          return `swipe p95=${swipeStats.p95FrameMs}ms CLS=${swipeStats.cls} layouts=${swipeLayoutDelta}; drawer rows=${initialRows.rowCount}/${scrolledRows.rowCount} maxLT=${Math.round(maxLongTask)}ms totalLT=${Math.round(totalLongTask)}ms`;
+          return `swipe p95=${swipeStats.p95FrameMs}ms landed=${landedReadyMs}ms CLS=${swipeStats.cls} layouts=${swipeLayoutDelta}; drawer rows=${initialRows.rowCount}/${scrolledRows.rowCount} maxLT=${Math.round(maxLongTask)}ms totalLT=${Math.round(totalLongTask)}ms`;
         } finally {
           await context.close();
         }

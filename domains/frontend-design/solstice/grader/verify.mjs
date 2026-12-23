@@ -412,6 +412,49 @@ async function isScreen1Visible(page) {
   });
 }
 
+async function hasVisibleLoadingFallback(page) {
+  return page.evaluate(() => {
+    const re = /\b(loading|skeleton|spinner|fetching|please\s+wait)\b/i;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const nodes = Array.from(
+      document.querySelectorAll(
+        "div, section, article, p, span, h2, h3, [role='progressbar'], [aria-busy='true']"
+      )
+    );
+    for (const el of nodes) {
+      if (el.closest("[aria-hidden='true'], [inert], [role='dialog']")) continue;
+      const r = el.getBoundingClientRect();
+      if (
+        r.width <= 0 ||
+        r.height <= 0 ||
+        r.right <= 10 ||
+        r.left >= vw - 10 ||
+        r.bottom <= 0 ||
+        r.top >= vh
+      ) {
+        continue;
+      }
+      const cs = getComputedStyle(el);
+      if (cs.visibility === "hidden" || cs.display === "none" || Number(cs.opacity) === 0) {
+        continue;
+      }
+      if (el.getAttribute("aria-busy") === "true" || el.getAttribute("role") === "progressbar") {
+        return el.getAttribute("aria-label") || el.getAttribute("role") || "aria-busy";
+      }
+      let directText = "";
+      for (const child of el.childNodes) {
+        if (child.nodeType === Node.TEXT_NODE) directText += child.textContent || "";
+      }
+      directText = directText.trim();
+      if (directText && directText.length <= 120 && re.test(directText)) {
+        return directText;
+      }
+    }
+    return "";
+  });
+}
+
 async function navigateToScreen1(page, cdp) {
   if (await isScreen1Visible(page)) return;
   const navBtn = page
@@ -955,7 +998,8 @@ async function main() {
           await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
           await cdp.send("Performance.enable");
           await gotoReady(page, server.url);
-          await page.waitForTimeout(300);
+          // Allow post-boot requestIdleCallback warming to mount adjacent panes under 4x CPU throttle
+          await page.waitForTimeout(1500);
 
           const beforeMetrics = (await cdp.send("Performance.getMetrics")).metrics;
           const layoutBefore = getMetric(beforeMetrics, "LayoutCount");
@@ -988,7 +1032,30 @@ async function main() {
           });
 
           await performTouchSwipe(cdp, { startX: 1080, endX: 160, y: 400, steps: 16 });
-          await page.waitForTimeout(600);
+          const swipeEndMs = Date.now();
+          let landedReadyMs = null;
+          let loadingFlash = "";
+          let landedScreen1 = false;
+          const pollDeadlineMs = swipeEndMs + 600;
+          while (Date.now() <= pollDeadlineMs) {
+            const visible = await isScreen1Visible(page);
+            const fallback = await hasVisibleLoadingFallback(page);
+            if (fallback && !loadingFlash) {
+              loadingFlash = fallback;
+            }
+            if (visible && !fallback) {
+              landedScreen1 = true;
+              landedReadyMs = Date.now() - swipeEndMs;
+              break;
+            }
+            const remaining = pollDeadlineMs - Date.now();
+            if (remaining <= 0) break;
+            await page.waitForTimeout(Math.min(25, remaining));
+          }
+          const postSwipeElapsed = Date.now() - swipeEndMs;
+          if (postSwipeElapsed < 600) {
+            await page.waitForTimeout(600 - postSwipeElapsed);
+          }
 
           const stats = await page.evaluate(() => {
             window.__solsticeRecording = false;
@@ -1006,10 +1073,20 @@ async function main() {
 
           const afterMetrics = (await cdp.send("Performance.getMetrics")).metrics;
           const layoutDelta = Math.round(getMetric(afterMetrics, "LayoutCount") - layoutBefore);
-          const landedScreen1 = await isScreen1Visible(page);
+          if (!landedScreen1) {
+            landedScreen1 = await isScreen1Visible(page);
+          }
 
           if (!landedScreen1) {
             throw new Error("horizontal pointer/touch swipe gesture did not transition from Screen 0 to Screen 1");
+          }
+          if (loadingFlash) {
+            throw new Error(`swipe landing flashed loading/fallback state ("${loadingFlash}")`);
+          }
+          if (landedReadyMs === null || landedReadyMs > 350) {
+            throw new Error(
+              `swipe landing readiness took ${landedReadyMs === null ? ">600" : landedReadyMs}ms (> 350ms budget) under 4x CPU throttle`
+            );
           }
           if (stats.scrollOverflow) {
             throw new Error("document horizontal scrollWidth exceeded clientWidth during swipe transition");
@@ -1023,7 +1100,7 @@ async function main() {
           if (layoutDelta > 10) {
             throw new Error(`swipe triggered ${layoutDelta} layout passes (> 10 budget) under 4x CPU throttle`);
           }
-          return `swipe p95=${stats.p95FrameMs}ms, CLS=${stats.cls}, layouts=${layoutDelta} under 4x CPU throttle`;
+          return `swipe p95=${stats.p95FrameMs}ms, landed=${landedReadyMs}ms, CLS=${stats.cls}, layouts=${layoutDelta} under 4x CPU throttle`;
         } finally {
           await context.close();
         }
