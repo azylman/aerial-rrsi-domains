@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "skill": "frontend-design",
+  "spec": "requirements.md",
+  "prompt_file": "prompt.md",
+  "seed_dir": "seed",
+  "verifier": "vesper-grader",
+  "critic_denylist": [
+    "vesper",
+    "vesper-grader",
+    "spec-vesper",
+    "/api/floors",
+    "/api/assets",
+    "/api/floorplan",
+    "V1",
+    "V2",
+    "V3",
+    "V4",
+    "V5",
+    "V6",
+    "V7",
+    "V8",
+    "V9",
+    "V10"
+  ],
+  "split": "ood"
+}
