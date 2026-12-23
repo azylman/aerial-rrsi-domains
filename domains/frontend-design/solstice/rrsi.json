@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "skill": "frontend-design",
+  "spec": "requirements.md",
+  "prompt_file": "prompt.md",
+  "seed_dir": "seed",
+  "verifier": "solstice-grader",
+  "critic_denylist": [
+    "solstice",
+    "solstice-grader",
+    "spec-solstice",
+    "/api/photos",
+    "/api/agenda",
+    "/api/layout",
+    "/style.css",
+    "S1",
+    "S2",
+    "S3",
+    "S4",
+    "S5",
+    "S6",
+    "S7",
+    "S8",
+    "S9",
+    "S10"
+  ],
+  "split": "id"
+}
