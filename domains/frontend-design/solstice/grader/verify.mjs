@@ -439,7 +439,10 @@ async function hasVisibleLoadingFallback(page) {
       if (cs.visibility === "hidden" || cs.display === "none" || Number(cs.opacity) === 0) {
         continue;
       }
-      if (el.getAttribute("aria-busy") === "true" || el.getAttribute("role") === "progressbar") {
+      if (
+        el.getAttribute("aria-busy") === "true" ||
+        (el.getAttribute("role") === "progressbar" && !el.hasAttribute("aria-valuenow"))
+      ) {
         return el.getAttribute("aria-label") || el.getAttribute("role") || "aria-busy";
       }
       let directText = "";
